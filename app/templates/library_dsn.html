@@ -1,0 +1,52 @@
+{% extends "base.html" %}
+{% block title %}原理图预览 — Reflow{% endblock %}
+{% block crumbs %}
+<a href="/">首页</a> / <a href="/admin/library">板型库</a> /
+{{ version.board_type_name }} {{ version.version_name }}
+{% endblock %}
+{% block content %}
+<div class="page-head"><h1>{{ version.board_type_name }} {{ version.version_name }} 原理图</h1></div>
+{% if error %}
+<div class="flash flash-error">✕ {{ error }}</div>
+{% endif %}
+<p class="muted">勾选非实物位号。可粘贴外部生成的位号列表，匹配项会自动勾上。确认后会按各状态 BOM 重生成原理图。</p>
+{% if board_count %}
+<div class="flash flash-warn">将重生成受影响的 {{ board_count }} 块单板、共 {{ node_count }} 个节点</div>
+{% endif %}
+
+<form class="panel form-stack" method="post" action="/admin/library/versions/{{ version.id }}/dsn"
+      enctype="multipart/form-data">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>更换原理图（可选）
+    <input name="dsn_file" type="file" accept=".dsn,.DSN"></label>
+  <button class="btn btn-outline">预览新原理图</button>
+</form>
+
+<form class="panel" method="get" action="/admin/library/versions/{{ version.id }}/dsn">
+  <label>粘贴或导入非实物位号列表
+    <textarea class="input" name="pasted" rows="3">{{ pasted }}</textarea></label>
+  <button class="btn btn-outline">按列表勾选</button>
+</form>
+
+<form class="panel" method="post" action="/admin/library/versions/{{ version.id }}/dsn">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="table-scroll">
+  <table class="bom">
+    <thead><tr><th></th><th>位号</th><th>数值</th><th>型号</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+    <tr>
+      <td><input type="checkbox" name="non_physical" value="{{ r.refdes }}"
+                 {% if r.checked %}checked{% endif %}></td>
+      <td><code>{{ r.refdes }}</code></td>
+      <td>{{ r.value }}</td>
+      <td>{{ r.model }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <button class="btn btn-primary"
+          onclick="return confirm('将重生成受影响的 {{ board_count }} 块单板、共 {{ node_count }} 个节点')">确认非实物位号并保存</button>
+</form>
+{% endblock %}

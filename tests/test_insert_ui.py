@@ -105,7 +105,7 @@ def test_add_change_previews_and_saves(insert_server, page: Page):
     page.goto(f"{insert_server['base']}/board/{bid}/node/{c1}/insert")
     page.locator("input[placeholder='位号（自动补全）']").fill("D1")
     page.locator(".edit-form .seg label", has_text="新增").click()
-    page.locator("input[placeholder='新 Part 值']").fill("1uF")
+    page.locator("input[placeholder='数值']").fill("1uF")
     page.get_by_role("button", name="添加这条").click()
     # 预览表里出现 D1 行，按钮可用
     expect(page.locator("table.bom code", has_text="D1")).to_be_visible()
@@ -122,7 +122,7 @@ def test_insert_conflict_shows_modal(insert_server, page: Page):
     page.goto(f"{insert_server['base']}/board/{bid}/node/{c1}/insert")
     # c2 显式改过 R1；这里也改 R1 → 保存时与下游冲突
     page.locator("input[placeholder='位号（自动补全）']").fill("R1")
-    page.locator("input[placeholder='新 Part 值']").fill("47k")
+    page.locator("input[placeholder='数值']").fill("47k")
     page.get_by_role("button", name="添加这条").click()
     page.get_by_role("button", name="保存插入").click()
     expect(page.locator(".modal")).to_be_visible()
@@ -143,7 +143,7 @@ def test_add_change_shows_server_lint_fix(insert_server, page: Page):
     page.goto(f"{insert_server['base']}/board/{bid}/node/{c1}/insert")
     page.locator("input[placeholder='位号（自动补全）']").fill("C5")
     page.locator(".edit-form .seg label", has_text="新增").click()
-    page.locator("input[placeholder='新 Part 值']").fill("3.9Nf")
+    page.locator("input[placeholder='数值']").fill("3.9Nf")
     page.get_by_role("button", name="添加这条").click()
     row = page.locator(".change-row", has_text="C5")
     expect(row).to_contain_text("3.9nF")          # 存的是归一后的值
@@ -156,7 +156,7 @@ def test_add_change_reports_server_validation_error(insert_server, page: Page):
     page.goto(f"{insert_server['base']}/board/{bid}/node/{c1}/insert")
     page.locator("input[placeholder='位号（自动补全）']").fill("R1")
     page.locator(".edit-form .seg label", has_text="新增").click()
-    page.locator("input[placeholder='新 Part 值']").fill("1k")
+    page.locator("input[placeholder='数值']").fill("1k")
     page.get_by_role("button", name="添加这条").click()
     expect(page.locator(".edit-form .flash-error")).to_contain_text("已存在")
 
@@ -166,7 +166,7 @@ def test_editing_value_back_to_upstream_drops_the_entry(insert_server, page: Pag
     bid, c1, c2 = _make_chain(insert_server)
     page.goto(f"{insert_server['base']}/board/{bid}/node/{c1}/insert")
     ref_in = page.locator("input[placeholder='位号（自动补全）']")
-    part_in = page.locator("input[placeholder='新 Part 值']")
+    part_in = page.locator("input[placeholder='数值']")
     ref_in.fill("R1")
     part_in.fill("47k")
     page.get_by_role("button", name="添加这条").click()

@@ -7,9 +7,11 @@ from fastapi.responses import RedirectResponse, PlainTextResponse, Response, Fil
 
 from app.main import templates, get_conn
 from app import models, propagation, hard_change, attachments, storage
+from app.bom import Part, format_part, natural_sort_key, part_from, part_of
 from app.bom_engine import fold_bom, stage_change
 from app.bom_export import bom_to_csv, changes_to_csv, diff_to_csv
 from app.component_lint import lint_part, lint_warning_for
+from app import dsn, schematic
 from app.csv_import import (
     ChangeEntry, parse_change_csv, plan_changes, change_csv_template,
     parse_bom_csv, plan_full_changes, full_bom_csv_template, lint_entries,
@@ -109,8 +111,8 @@ def _last_value(initial, chain, ref):
     for cs in chain:
         for c in cs:
             if c["reference"] == ref and c["op"] != "remove":
-                v = c["part"]
-    return v
+                v = part_of(c)
+    return part_of(v) if v is not None else None
 
 
 def _node_context(conn, board_id: int, node, with_lint: bool = True) -> dict:
@@ -126,32 +128,39 @@ def _node_context(conn, board_id: int, node, with_lint: bool = True) -> dict:
     changes = {c["reference"]: c for c in models.get_changeset(conn, node["id"])}
 
     rows = []
-    for ref, part in sorted(full.items()):
+    for ref, part in sorted(full.items(), key=lambda kv: natural_sort_key(kv[0])):
         ch = changes.get(ref)
+        parsed = part_of(part)
+        old = parent_full.get(ref)
         rows.append({
-            "reference": ref, "part": part,
+            "reference": ref, "part": format_part(parsed),
+            "value": parsed.value, "model": parsed.model,
             "state": "mine" if ch else None,
             "op": ch["op"] if ch else None,
-            "old": parent_full.get(ref),
+            "old": format_part(old) if old else None,
         })
 
     # 「不贴」行 = 出现过（初始或链上 add/modify）但不在折叠结果里的位号
     known = _known_refs(initial, chain)
     removed = [
-        {"reference": ref, "part": _last_value(initial, chain, ref),
+        {"reference": ref, "part": format_part(_last_value(initial, chain, ref)),
+         "value": (_last_value(initial, chain, ref).value if _last_value(initial, chain, ref) else ""),
+         "model": (_last_value(initial, chain, ref).model if _last_value(initial, chain, ref) else ""),
          "state": "mine" if ref in changes else "upstream"}
-        for ref in sorted(known - set(full))
+        for ref in sorted(known - set(full), key=natural_sort_key)
     ]
+    value_first = board["mode"] != "model"
     return {
         "board": board, "board_id": board_id, "node": node,
         "rows": rows, "removed": removed,
+        "value_first": value_first,
         "changes": [{**dict(c),
-                     "lint_warning": lint_warning_for(c["reference"], c["part"]) if with_lint else None}
+                     "lint_warning": lint_warning_for(c["reference"], c.get("value") or "") if with_lint else None}
                     for c in changes.values()],
         "lint_ready": with_lint,
         "fixed_ref": None,
         "fixed_note": "",
-        "all_refs": sorted(known),
+        "all_refs": sorted(known, key=natural_sort_key),
         "total": len(full), "mine_count": len(changes), "removed_count": len(removed),
         "attachments": models.list_node_attachments(conn, node["id"]),
     }
@@ -171,10 +180,30 @@ def _panel_context(conn, board_id: int, node) -> dict:
     }
 
 
-def _validate(conn, node_id, reference, op, part) -> str | None:
+def _board_mode(conn, board_id) -> str:
+    board = models.get_board(conn, board_id)
+    return board["mode"] if board is not None else "value"
+
+
+def _reject_non_physical(conn, board_id, reference) -> str | None:
+    board = models.get_board(conn, board_id)
+    version = models.get_version(conn, board["version_id"])
+    if reference in schematic.non_physical_set(version):
+        return f"非实物位号 {reference} 不能进入 BOM"
+    return None
+
+
+def _validate(conn, node_id, reference, op, value, model=None) -> str | None:
     """对被编辑节点折叠后的 BOM 做位号编辑校验。"""
+    node = models.get_node(conn, node_id)
+    blocked = _reject_non_physical(conn, node["board_id"], reference)
+    if blocked:
+        return blocked
     initial, chain = models.get_chain(conn, node_id)
-    return validate_edit(fold_bom(initial, chain), reference, op, part)
+    return validate_edit(
+        fold_bom(initial, chain), reference, op, value, model,
+        mode=_board_mode(conn, node["board_id"]),
+    )
 
 
 def _lint_with_note(reference: str, op: str, part: str | None) -> tuple[str | None, str]:
@@ -216,8 +245,7 @@ def state_graph(request: Request, board_id: int):
     nodes = models.list_nodes(conn, board_id)
     hcs = [dict(h) for h in models.list_hard_changes(conn, board_id)]
     timeline = hard_change.merge_timeline(nodes, hcs)
-    initial_count = len(models.get_initial_bom(
-        conn, board["board_name"], board["pcb_version"], board["bom_version"]))
+    initial_count = len(models.get_initial_bom(conn, board_id))
     # 可插入位置 = 已提交节点且其直接子节点也是已提交（即不是最后一个已提交节点）；
     # 链末加变更直接用工作区，不走插入。
     child_of = {n["parent_id"]: n for n in nodes if n["parent_id"] is not None}
@@ -234,7 +262,11 @@ def state_graph(request: Request, board_id: int):
          "attach_node_ids": models.node_ids_with_attachments(conn, board_id),
          "initial_count": initial_count,
          "workspace_revision": int(models.workspace_node(conn, board_id)["revision"]),
-         "has_siblings": len(models.list_sibling_boards(conn, board_id)) > 1})
+         "has_siblings": len(models.list_sibling_boards(conn, board_id)) > 1,
+         "can_manage": (
+             request.state.user["is_admin"]
+             or models.load_membership(conn, request.state.user["id"], board_id) == "owner"
+         )})
 
 
 @router.get("/board/{board_id}/node/{node_id}")
@@ -246,15 +278,10 @@ def node_detail(request: Request, board_id: int, node_id: int):
     ctx = _node_context(conn, board_id, node, with_lint=False)
     ws = models.workspace_node(conn, board_id)
     ctx["workspace_revision"] = int(ws["revision"]) if ws is not None else 0
-    ctx["bom_version_id"] = None
-    ctx["initial_correction"] = None
-    if node["parent_id"] is None:
-        version = models.get_bom_version_row(
-            conn, ctx["board"]["board_name"], ctx["board"]["pcb_version"],
-            ctx["board"]["bom_version"])
-        if version is not None:
-            ctx["bom_version_id"] = version["id"]
-        ctx["initial_correction"] = models.latest_initial_correction(conn, node["id"])
+    ctx["can_manage"] = (
+        request.state.user["is_admin"]
+        or models.load_membership(conn, request.state.user["id"], board_id) == "owner"
+    )
     return templates.TemplateResponse(request, "node_detail.html", ctx)
 
 
@@ -319,6 +346,45 @@ def download_node_bom(board_id: int, node_id: int, scope: str = "full"):
     )
 
 
+@router.get("/board/{board_id}/pcb")
+def download_pcb(board_id: int):
+    conn = get_conn()
+    board = models.get_board(conn, board_id)
+    if board is None:
+        raise HTTPException(status_code=404, detail="单板不存在")
+    if not board["brd_path"]:
+        raise HTTPException(status_code=404, detail="该版本还没有 PCB 文件")
+    path = os.path.join(storage.upload_dir(), board["brd_path"])
+    return FileResponse(path, filename=f"{board['name']}.brd")
+
+
+@router.get("/board/{board_id}/node/{node_id}/schematic")
+def download_schematic(board_id: int, node_id: int):
+    conn = get_conn()
+    node = models.get_node(conn, node_id)
+    if node is None or node["board_id"] != board_id:
+        raise HTTPException(status_code=404, detail="节点不存在")
+    board = models.get_board(conn, board_id)
+    stored = models.get_node_schematic(conn, node_id)
+    if stored is None:
+        # 草稿尚未落盘：按当前折叠 BOM 即时生成一份临时文件
+        dest = schematic.node_dsn_abspath(board_id, node_id) + ".draft"
+        version = models.get_version(conn, board["version_id"])
+        try:
+            dsn.generate_schematic(
+                schematic.version_dsn_abspath(version), dest,
+                schematic.folded_bom(conn, node_id),
+                mode=board["mode"],
+                non_physical=schematic.non_physical_set(version),
+            )
+        except dsn.DsnError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        path = dest
+    else:
+        path = os.path.join(storage.upload_dir(), stored["storage_path"])
+    return FileResponse(path, filename=f"{board['name']}_n{node_id}.dsn")
+
+
 @router.post("/board/{board_id}/node/{node_id}/edit-info")
 def edit_node_info(request: Request, board_id: int, node_id: int,
                    message: str = Form(""), description: str = Form(""),
@@ -380,16 +446,31 @@ def _conflict_modal(request, conn, board_id, node_id, reference, op, part_val, f
         headers={"HX-Retarget": "#modal", "HX-Reswap": "innerHTML"})
 
 
+def _part_from_form(op, value, model, part) -> Part | None:
+    if op == "remove":
+        return None
+    if value is None and part is not None:
+        value = part
+    return part_from(value, model)
+
+
+def _regen_if_committed(conn, node) -> None:
+    if node["is_committed"]:
+        schematic.generate_committed_nodes(conn, node["board_id"], commit=False)
+
+
 def _apply_reference_edit(request, conn, board_id, node, reference, op, part_val, revision):
     """无冲突则写入并加版本号。有冲突抛 WriteAborted，调用方改弹窗、不留半截修改。"""
-    new_value = None if op == "remove" else part_val
+    new_value = None if op == "remove" else part_of(part_val)
 
     def _write():
         if propagation.preview_edit_conflicts(conn, node["id"], reference, new_value):
             raise models.WriteAborted()
         propagation.apply_node_edit(
-            conn, node["id"], reference, op, part_val, drop_noop=True,
+            conn, node["id"], reference, op, new_value, drop_noop=True,
             actor_user_id=_actor_id(request), commit=False)
+        fresh = models.get_node(conn, node["id"])
+        _regen_if_committed(conn, fresh)
 
     models.guarded_write(
         conn, _actor_id(request),
@@ -398,24 +479,21 @@ def _apply_reference_edit(request, conn, board_id, node, reference, op, part_val
 
 @router.post("/board/{board_id}/node/{node_id}/edit")
 def edit_node(request: Request, board_id: int, node_id: int,
-              reference: str = Form(...), op: str = Form(...), part: str = Form(None),
+              reference: str = Form(...), op: str = Form(...),
+              value: str = Form(None), model: str = Form(None),
+              part: str = Form(None),
               revision: str = Form(None)):
     conn = get_conn()
     node = models.get_node(conn, node_id)
     if node is None or node["board_id"] != board_id:
         raise HTTPException(status_code=404, detail="节点不存在")
-    if node["parent_id"] is None:
-        # 共用初始清单只在 BOM 版本页修正。这里拒绝，避免改到别的板。
-        board = models.get_board(conn, board_id)
-        version = models.get_bom_version_row(
-            conn, board["board_name"], board["pcb_version"], board["bom_version"])
-        message = "根节点是初始 BOM，请到 BOM 版本页修正。"
-        if version is not None:
-            message += f" /bom-version/{version['id']}"
-        return PlainTextResponse(message, status_code=403)
     reference = reference.strip()
-    part_val, fix_note = _lint_with_note(reference, op, part)
-    err = _validate(conn, node_id, reference, op, part_val)
+    raw_value = value if value is not None else part
+    linted, fix_note = _lint_with_note(reference, op, raw_value)
+    part_val = _part_from_form(op, linted, model, part)
+    err = _validate(conn, node_id, reference, op,
+                    None if part_val is None else part_val.value,
+                    None if part_val is None else part_val.model)
     if err:
         return templates.TemplateResponse(
             request, "_form_error.html", {"message": err},
@@ -444,7 +522,8 @@ def edit_node(request: Request, board_id: int, node_id: int,
         msg = f"↩ {reference} 已是上游原值，不记这条修改"
     else:
         label = {"add": "已新增", "modify": "已修改", "remove": "已设为不贴"}[op]
-        msg = f"✓ {label}：{reference}" + (f" → {part_val}" if part_val else "")
+        shown = format_part(part_val) if part_val else ""
+        msg = f"✓ {label}：{reference}" + (f" → {shown}" if shown else "")
     return templates.TemplateResponse(
         request, "_node_update.html", ctx,
         headers={"HX-Trigger": _trigger(msg, node)})
@@ -649,15 +728,20 @@ def resolve(request: Request, board_id: int, node_id: int,
 
 @router.post("/board/{board_id}/workspace/edit")
 def workspace_edit(request: Request, board_id: int, reference: str = Form(...),
-                   op: str = Form(...), part: str = Form(None),
+                   op: str = Form(...), value: str = Form(None),
+                   model: str = Form(None), part: str = Form(None),
                    revision: str = Form(None)):
     conn = get_conn()
     ws = models.workspace_node(conn, board_id)
     if ws is None:
         raise HTTPException(status_code=404, detail="单板不存在")
     reference = reference.strip()
-    part_val, fix_note = _lint_with_note(reference, op, part)
-    err = _validate(conn, ws["id"], reference, op, part_val)
+    raw_value = value if value is not None else part
+    linted, fix_note = _lint_with_note(reference, op, raw_value)
+    part_val = _part_from_form(op, linted, model, part)
+    err = _validate(conn, ws["id"], reference, op,
+                    None if part_val is None else part_val.value,
+                    None if part_val is None else part_val.model)
     if err:
         return PlainTextResponse(err, status_code=400)
     try:
@@ -744,21 +828,22 @@ async def import_preview(request: Request, board_id: int, node_id: int,
             # 已被 parse 判为问题的位号（空 Part、CSV 内重复等）不参与求差：
             # 两端都剔除，既不重复报错，也不会因缺席而被误算成 remove。
             bad = {p.reference for p in problems}
-            target = {e.reference: e.part for e in entries if e.reference not in bad}
+            target = {e.reference: e.as_part() for e in entries if e.reference not in bad}
             base = {ref: part for ref, part in current.items() if ref not in bad}
-            changes, invalid = plan_full_changes(base, target)
+            mode_name = _board_mode(conn, board_id)
+            changes, invalid = plan_full_changes(base, target, mode=mode_name)
             ctx["unchanged"] = sum(1 for ref, part in base.items()
                                    if target.get(ref) == part)
         else:
             entries, problems = parse_change_csv(text)
             entries, lint_notes = lint_entries(entries)
-            changes, invalid = plan_changes(current, entries)
+            changes, invalid = plan_changes(current, entries, mode=_board_mode(conn, board_id))
     except ValueError as e:
         ctx["message"] = str(e)
         return templates.TemplateResponse(request, "_import_preview.html", ctx)
 
     problems = problems + invalid
-    dicts = [c._asdict() for c in changes]
+    dicts = [{**c._asdict(), "part": c.part} for c in changes]
     ctx.update(
         changes=dicts, problems=problems,
         # 变更行、问题行、lint 提示合成一张表渲染；changes_json 仍取自 changes，
@@ -791,13 +876,15 @@ def import_apply(request: Request, board_id: int, node_id: int,
     if not payload:
         return _err("没有可导入的修改")
 
-    entries = [ChangeEntry(c["reference"].strip(), c.get("op"), c.get("part") or "")
+    entries = [ChangeEntry(c["reference"].strip(), c.get("op"),
+                           c.get("value") or c.get("part") or "",
+                           c.get("model") or "")
                for c in payload]
     # 服务端归一：changes_json 是预览阶段回传的值，正常流程已经 lint 过，
     # 但这里是直接可调的接口，不能只信客户端传回来的字符串，落库前再 lint 一遍。
     entries, _lint_notes = lint_entries(entries)
     initial, chain = models.get_chain(conn, node_id)
-    planned, problems = plan_changes(fold_bom(initial, chain), entries)
+    planned, problems = plan_changes(fold_bom(initial, chain), entries, mode=_board_mode(conn, board_id))
     if problems:
         # 不归因「草稿已变化」——非法 op 等结构性问题并非草稿变化所致；
         # detail 取自 validate_edit，本身已说明具体原因。
@@ -808,7 +895,7 @@ def import_apply(request: Request, board_id: int, node_id: int,
     def _write():
         for change in planned:
             propagation.apply_node_edit(
-                conn, node_id, change.reference, change.op, change.part,
+                conn, node_id, change.reference, change.op, change.as_part(),
                 actor_user_id=_actor_id(request), commit=False)
 
     try:
@@ -851,7 +938,11 @@ def insert_page(request: Request, board_id: int, parent_id: int):
     min_ts, max_ts = insert_time_bounds(parent["committed_at"], child["committed_at"])
     return templates.TemplateResponse(request, "insert_node.html", {
         "board": board, "board_id": board_id, "parent": parent, "child": child,
-        "placed": placed, "unplaced": unplaced, "all_refs": sorted(known),
+        "placed": {ref: part_of(part).as_dict() | {"label": format_part(part)} for ref, part in placed.items()},
+        "unplaced": {ref: (part_of(part).as_dict() | {"label": format_part(part)} if part else {"value": "", "model": "", "label": ""})
+                     for ref, part in unplaced.items()},
+        "all_refs": sorted(known, key=natural_sort_key),
+        "value_first": board["mode"] != "model",
         # 页面只需要可选区间的两个端点；相邻节点的原始时刻不再下发，免得
         # 前端又去自己截断秒算边界（那正是与 validate_insert_time 漂移的来源）
         "min_ts": min_ts, "max_ts": max_ts,
@@ -872,7 +963,7 @@ def _insert_boms(conn, parent_id, pending) -> tuple[dict, dict]:
         if ch.get("op") == "remove":
             current.pop(ref, None)
         else:
-            current[ref] = ch.get("part")
+            current[ref] = part_from(ch.get("value") or ch.get("part"), ch.get("model"))
     return parent_bom, current
 
 
@@ -929,7 +1020,7 @@ async def insert_import_preview(request: Request, board_id: int, parent_id: int,
             entries, problems = parse_bom_csv(text, forbid_op=True)
             entries, lint_notes = lint_entries(entries)
             bad = {p.reference for p in problems}
-            target = {e.reference: e.part for e in entries if e.reference not in bad}
+            target = {e.reference: e.as_part() for e in entries if e.reference not in bad}
             base = {ref: part for ref, part in current.items() if ref not in bad}
             planned, invalid = plan_full_changes(base, target)
             ctx["unchanged"] = sum(1 for ref, part in base.items()
@@ -937,7 +1028,7 @@ async def insert_import_preview(request: Request, board_id: int, parent_id: int,
         else:
             entries, problems = parse_change_csv(text)
             entries, lint_notes = lint_entries(entries)
-            planned, invalid = plan_changes(current, entries)
+            planned, invalid = plan_changes(current, entries, mode=_board_mode(conn, board_id))
     except ValueError as e:
         return _render(str(e))
 
@@ -948,10 +1039,15 @@ async def insert_import_preview(request: Request, board_id: int, parent_id: int,
     staged = []
     for c in planned:
         action, op_, part = stage_change(
-            parent_bom, c.reference, None if c.op == "remove" else c.part)
+            parent_bom, c.reference, None if c.op == "remove" else c.as_part())
+        part_payload = None if part is None else part.as_dict() | {"label": format_part(part)}
         note = notes.get(c.reference)
         staged.append({
-            "reference": c.reference, "op": op_, "part": part, "action": action,
+            "reference": c.reference, "op": op_,
+            "part": None if part is None else format_part(part),
+            "value": None if part is None else part.value,
+            "model": None if part is None else part.model,
+            "action": action,
             "fix": note.detail if note and note.level == "fix" else "",
             "warning": note.detail if note and note.level == "warning" else "",
         })
@@ -969,6 +1065,7 @@ async def insert_import_preview(request: Request, board_id: int, parent_id: int,
 @router.post("/board/{board_id}/node/{parent_id}/insert/check")
 def insert_check(board_id: int, parent_id: int, reference: str = Form(""),
                  op: str = Form(""), part: str = Form(None),
+                 value: str = Form(None), model: str = Form(None),
                  changes: str = Form("[]"), revision: str = Form(None)):
     """插入页「添加这条」的服务端校验 + lint 归一。204 + `HX-Trigger` 带回结果。
 
@@ -1007,20 +1104,31 @@ def insert_check(board_id: int, parent_id: int, reference: str = Form(""),
         return _bad(perr)
 
     reference = (reference or "").strip()
-    part_val, fix_note = _lint_with_note(reference, op, part)
+    raw_value = value if value is not None else part
+    linted, fix_note = _lint_with_note(reference, op, raw_value)
+    part_val = _part_from_form(op, linted, model, part)
 
     parent_bom, sim = _insert_boms(conn, parent_id, pending)
-    err = validate_edit(sim, reference, op, part_val)
+    err = _reject_non_physical(conn, board_id, reference) or validate_edit(
+        sim, reference, op,
+        None if part_val is None else part_val.value,
+        None if part_val is None else part_val.model,
+        mode=_board_mode(conn, board_id))
     if err:
         return _bad(err)
 
     # op 相对父节点算、抵消判定为 drop——与 CSV 批量导入共用同一套换算
     action, stored_op, stored_part = stage_change(
         parent_bom, reference, None if op == "remove" else part_val)
+    stored_payload = None if stored_part is None else stored_part.as_dict() | {"label": format_part(stored_part)}
 
     return _reply({"ok": True, "action": action, "reference": reference,
-                   "op": stored_op, "part": stored_part, "fix": fix_note,
-                   "warning": lint_warning_for(reference, part_val) or ""})
+                   "op": stored_op,
+                   "part": None if stored_part is None else format_part(stored_part),
+                   "value": None if stored_part is None else stored_part.value,
+                   "model": None if stored_part is None else stored_part.model,
+                   "fix": fix_note,
+                   "warning": lint_warning_for(reference, linted) or ""})
 
 
 @router.post("/board/{board_id}/node/{parent_id}/insert")
@@ -1060,20 +1168,28 @@ def insert_save(request: Request, board_id: int, parent_id: int,
     # 服务端归一：客户端提交的批量改动同样不可信，落库前统一 lint 一遍，
     # 后面的模拟校验和实际写入都用这份修正后的值，两处保持一致。
     for ch in chs:
-        ch["part"] = _lint_or_none(
-            (ch.get("reference") or "").strip(), ch.get("op"), ch.get("part"))
+        linted = _lint_or_none(
+            (ch.get("reference") or "").strip(), ch.get("op"),
+            ch.get("value") or ch.get("part"))
+        ch["value"] = linted
+        ch["part"] = part_from(linted, ch.get("model")) if ch.get("op") != "remove" else None
     # 落库前先在内存里逐条校验（含同一节点内重复/依赖前序改动）
     initial, chain = models.get_chain(conn, parent_id)
     sim = fold_bom(initial, chain)
     for ch in chs:
         ref = (ch.get("reference") or "").strip()
-        verr = validate_edit(sim, ref, ch.get("op"), ch.get("part"))
+        parsed = None if ch.get("op") == "remove" else part_of(ch.get("part"))
+        verr = _reject_non_physical(conn, board_id, ref) or validate_edit(
+            sim, ref, ch.get("op"),
+            None if parsed is None else parsed.value,
+            None if parsed is None else parsed.model,
+            mode=_board_mode(conn, board_id))
         if verr:
             return _err(verr)
         if ch.get("op") == "remove":
             sim.pop(ref, None)
         else:
-            sim[ref] = ch.get("part")
+            sim[ref] = parsed
 
     ds_revs = _downstream_revisions(downstream_node_id, downstream_revision)
     choices = _choice_map(downstream_node_id, reference, choice)
@@ -1093,8 +1209,10 @@ def insert_save(request: Request, board_id: int, parent_id: int,
         for ch in chs:
             ref = (ch.get("reference") or "").strip()
             propagation.apply_node_edit(
-                conn, new_id, ref, ch.get("op"), ch.get("part"),
+                conn, new_id, ref, ch.get("op"),
+                None if ch.get("op") == "remove" else part_of(ch.get("part")),
                 actor_user_id=_actor_id(request), commit=False)
+        schematic.generate_node(conn, new_id, commit=False)
         for conflict in found:
             propagation.resolve_conflict(
                 conn, conflict,
@@ -1193,7 +1311,9 @@ def commit(request: Request, board_id: int, message: str = Form(...),
         raise HTTPException(status_code=404, detail="单板不存在")
 
     def _write():
-        models.commit_workspace(conn, board_id, message, description.strip(), commit=False)
+        committed_id = models.commit_workspace(
+            conn, board_id, message, description.strip(), commit=False)
+        schematic.generate_node(conn, committed_id, commit=False)
 
     try:
         models.guarded_write(
@@ -1201,6 +1321,8 @@ def commit(request: Request, board_id: int, message: str = Form(...),
             [(ws["id"], _coerce_revision(revision, ws))], _write)
     except models.NodeRevisionError as exc:
         return _stale(request, exc.username, fallback=f"/board/{board_id}/node/{ws['id']}")
+    except dsn.DsnError as exc:
+        return PlainTextResponse(str(exc), status_code=400)
     return RedirectResponse(f"/board/{board_id}?flash=✓ 已提交：{message}", status_code=303)
 
 

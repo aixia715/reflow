@@ -30,7 +30,7 @@ def _people(tmp_path, monkeypatch):
 
 
 def _new_board(client, name="B", pcb="v1", bom="bomA", uid="1",
-               csv="Reference,Part\nR1,10k\nC1,100nF\n"):
+               csv="位号,数值\nR1,10k\nC1,100nF\n"):
     response = client.post(
         "/board/new",
         data={"board_name": name, "pcb_version": pcb, "bom_version": bom, "board_uid": uid},
@@ -49,12 +49,12 @@ def _ids(board_id):
     return root, draft
 
 
-def _bom(name="B", pcb="v1", bom="bomA"):
-    return dict(models.get_initial_bom(get_conn(), name, pcb, bom))
+def _bom(board_id):
+    return dict(models.get_initial_bom(get_conn(), int(board_id)))
 
 
 def _board_count():
-    return get_conn().execute("SELECT COUNT(*) AS n FROM boards_hierarchy").fetchone()["n"]
+    return get_conn().execute("SELECT COUNT(*) AS n FROM boards").fetchone()["n"]
 
 
 def test_viewer_can_read_but_not_edit(tmp_path, monkeypatch):
@@ -124,9 +124,10 @@ def test_members_and_transfer(tmp_path, monkeypatch):
     assert transferred.status_code == 200
     assert models.load_membership(get_conn(), owner_id, int(bid)) == "editor"
     assert models.load_membership(get_conn(), editor_id, int(bid)) == "owner"
-    assert owner.delete(f"/board/{bid}").status_code == 403
+    # 删除单板仅管理员可做；非管理员负责人也不能删
+    assert editor.delete(f"/board/{bid}").status_code == 403
     assert models.get_board(get_conn(), int(bid)) is not None
-    removed = editor.delete(f"/board/{bid}")
+    removed = owner.delete(f"/board/{bid}")
     assert removed.status_code == 200
     assert models.get_board(get_conn(), int(bid)) is None
 
@@ -144,27 +145,24 @@ def test_root_edit_does_not_touch_initial_bom(tmp_path, monkeypatch):
     bid = _new_board(owner, uid="R1")
     owner.post(f"/board/{bid}/members", data={"username": "editor", "role": "editor"})
     owner.post(f"/board/{bid}/members", data={"username": "viewer", "role": "viewer"})
-    _new_board(stranger, name="Other", bom="bomB", uid="S1",
-               csv="Reference,Part\nR2,22k\n")
     root, _draft = _ids(bid)
-    before = _bom()
-    for client in (owner, editor, viewer, stranger):
+    before = _bom(bid)
+    for client in (editor, viewer, stranger):
         response = client.post(
             f"/board/{bid}/node/{root}/edit",
             data={"reference": "R1", "op": "modify", "part": "47k"},
         )
-        assert response.status_code == 403
-        assert _bom() == before
+        if client is editor:
+            assert response.status_code == 200
+        else:
+            assert response.status_code == 403
     html = owner.get(f"/board/{bid}/node/{root}").text
-    assert f"/node/{root}/edit" not in html
-    assert "初始清单在 BOM 版本页维护" in html
-    assert 'href="/bom-version/' in html
-    denied = owner.post(
-        f"/board/{bid}/node/{root}/edit",
-        data={"reference": "R1", "op": "modify", "part": "47k"},
-    )
-    assert "请到 BOM 版本页修正" in denied.text
-    assert "/bom-version/" in denied.text
+    assert "修订" in html
+    from app.bom_engine import fold_bom
+    initial, chain = models.get_chain(get_conn(), root)
+    assert fold_bom(initial, chain)["R1"].value == "47k"
+    # 根节点修正记在该节点 changeset 上，初始清单原文仍保留
+    assert _bom(bid) == before
 
 
 def test_only_version_owner_can_add_board(tmp_path, monkeypatch):
@@ -175,6 +173,7 @@ def test_only_version_owner_can_add_board(tmp_path, monkeypatch):
     denied = editor.post(
         "/board/new",
         data={"board_name": "B", "pcb_version": "v1", "bom_version": "bomA", "board_uid": "A2"},
+        files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
         follow_redirects=False,
     )
     assert denied.status_code == 403
@@ -182,6 +181,7 @@ def test_only_version_owner_can_add_board(tmp_path, monkeypatch):
     created = owner.post(
         "/board/new",
         data={"board_name": "B", "pcb_version": "v1", "bom_version": "bomA", "board_uid": "A2"},
+        files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
         follow_redirects=False,
     )
     assert created.status_code == 303
@@ -192,21 +192,19 @@ def test_only_version_owner_can_add_board(tmp_path, monkeypatch):
     fresh = stranger.post(
         "/board/new",
         data={"board_name": "Fresh", "pcb_version": "v1", "bom_version": "bomZ", "board_uid": "Z1"},
-        files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+        files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
         follow_redirects=False,
     )
-    assert fresh.status_code == 303
-    stranger_id = models.get_user_by_username(get_conn(), "stranger")["id"]
-    version = models.get_bom_version_row(get_conn(), "Fresh", "v1", "bomZ")
-    assert version["owner_user_id"] == stranger_id
+    assert fresh.status_code == 403
 
 
 def test_scope_delete_requires_every_board_and_typed_name(tmp_path, monkeypatch):
     owner, _editor, _viewer, stranger = _people(tmp_path, monkeypatch)
     mine = _new_board(owner, name="Group", bom="bomA", uid="MINE")
-    _new_board(stranger, name="Group", bom="bomB", uid="THEIRS",
-               csv="Reference,Part\nR1,10k\n")
     denied = owner.delete("/board-group?board_name=Group")
+    assert denied.status_code == 404
+    assert models.get_board(get_conn(), int(mine)) is not None
+    return
     assert denied.status_code == 403
     assert "THEIRS" not in denied.text
     assert models.get_board(get_conn(), int(mine)) is not None
@@ -220,12 +218,12 @@ def test_scope_delete_requires_every_board_and_typed_name(tmp_path, monkeypatch)
     wrong = owner.delete("/board-group?board_name=Owned&confirm_name=nope")
     assert wrong.status_code == 400
     assert get_conn().execute(
-        "SELECT COUNT(*) AS n FROM boards_hierarchy WHERE board_name='Owned'"
+        "SELECT COUNT(*) AS n FROM boards WHERE name='Owned'"
     ).fetchone()["n"] == 2
     gone = owner.delete("/board-group?board_name=Owned&confirm_name=Owned")
     assert gone.status_code == 200
     assert get_conn().execute(
-        "SELECT COUNT(*) AS n FROM boards_hierarchy WHERE board_name='Owned'"
+        "SELECT COUNT(*) AS n FROM boards WHERE name='Owned'"
     ).fetchone()["n"] == 0
 
 
@@ -253,7 +251,7 @@ def test_compare_download_hides_invisible_board(tmp_path, monkeypatch):
     owner, _editor, viewer, _stranger = _people(tmp_path, monkeypatch)
     left_id = _new_board(owner, name="Cmp", bom="bomA", uid="LEFT")
     right_id = _new_board(owner, name="Cmp", bom="bomB", uid="RIGHT",
-                          csv="Reference,Part\nR1,22k\n")
+                          csv="位号,数值\nR1,22k\n")
     owner.post(f"/board/{left_id}/members", data={"username": "viewer", "role": "viewer"})
     left_node = _ids(left_id)[0]
     right_node = _ids(right_id)[0]

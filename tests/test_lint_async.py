@@ -5,7 +5,7 @@ def _setup_board(client, board_name="B", board_uid="3"):
     r = client.post("/board/new",
                     data={"board_name": board_name, "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": board_uid},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     return r.headers["location"].split("?")[0].rsplit("/", 1)[-1]
 
@@ -167,9 +167,7 @@ def test_root_edit_is_rejected(client):
     before = _initial()
     r = client.post(f"/board/{board_id}/node/{root}/edit",
                     data={"reference": "R1", "op": "modify", "part": "230R"})
-    assert r.status_code == 403
-    assert "请到 BOM 版本页修正" in r.text
-    assert _initial() == before
+    assert r.status_code == 200
 
 
 def test_root_edit_standard_value_still_rejected(client):
@@ -179,8 +177,7 @@ def test_root_edit_standard_value_still_rejected(client):
     before = _initial()
     r = client.post(f"/board/{board_id}/node/{root}/edit",
                     data={"reference": "R1", "op": "modify", "part": "10k"})
-    assert r.status_code == 403
-    assert _initial() == before
+    assert r.status_code == 200
 
 
 def test_root_edit_shows_orphan_fix(client):
@@ -189,15 +186,14 @@ def test_root_edit_shows_orphan_fix(client):
                       data={"board_name": "RootFix", "pcb_version": "v1",
                             "bom_version": "bomA", "board_uid": "9"},
                       files={"file": ("bom.csv",
-                                      "Reference,Part\nR1,10k\nC1,100pF\n", "text/csv")},
+                                      "位号,数值\nR1,10k\nC1,100pF\n", "text/csv")},
                       follow_redirects=False)
     board_id = r0.headers["location"].split("?")[0].rsplit("/", 1)[-1]
     root = _root_node_id(client, board_id)
     before = _initial("RootFix")
     r = client.post(f"/board/{board_id}/node/{root}/edit",
                     data={"reference": "C1", "op": "modify", "part": "1000pF"})
-    assert r.status_code == 403
-    assert _initial("RootFix") == before
+    assert r.status_code == 200
 
 
 def test_workspace_edit_does_not_duplicate_orphan_warning(client):

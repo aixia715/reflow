@@ -6,6 +6,7 @@
 {% endblock %}
 {% block ctxlinks %}
 <a href="/board/{{ board_id }}/log">审计日志</a>
+<a href="/board/{{ board_id }}/pcb" title="下载该版本的 PCB 文件">⬇ PCB</a>
 {% if role == 'owner' %}<a href="/board/{{ board_id }}/members">成员</a>{% endif %}
 {% if can_edit %}<a class="btn btn-outline" href="/board/{{ board_id }}/hard-change/new">＋ 记录硬更改</a>{% endif %}
 {# 只负责进入对比；退出走底部对比条的「退出对比」按钮或 ESC（issue #132） #}
@@ -16,7 +17,30 @@
         @click="$dispatch('toggle-cmp')">对比节点</button>
 {% endblock %}
 {% block content %}
-<div class="page-head"><h1>状态演进</h1></div>
+<div class="page-head"><h1>状态演进</h1>
+  <span class="badge">{{ '型号模式' if board.mode == 'model' else '数值模式' }}</span>
+</div>
+{% if can_manage %}
+<div class="panel">
+  <form class="form-stack" method="post" action="/board/{{ board_id }}/notes">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>单板备注
+      <textarea class="input" name="notes" rows="2">{{ board.notes }}</textarea></label>
+    <button class="btn btn-outline">保存备注</button>
+  </form>
+  <form class="form-stack" method="post" action="/board/{{ board_id }}/mode">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>模式
+      <select class="input" name="mode">
+        <option value="value" {% if board.mode == 'value' %}selected{% endif %}>数值模式</option>
+        <option value="model" {% if board.mode == 'model' %}selected{% endif %}>型号模式</option>
+      </select></label>
+    <button class="btn btn-outline">切换模式</button>
+  </form>
+</div>
+{% elif board.notes %}
+<div class="panel"><p>{{ board.notes }}</p></div>
+{% endif %}
 <div class="timeline" x-data="{ cmp: false, sel: [],
        toggle(id){ const i = this.sel.indexOf(id);
          if (i > -1) this.sel.splice(i, 1);

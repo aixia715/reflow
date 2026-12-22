@@ -38,6 +38,7 @@ def live_server(tmp_path_factory):
         # 引导出管理员，Playwright 与 httpx 夹具用这个账号登录
         "REFLOW_BOOTSTRAP_USERNAME": "admin",
         "REFLOW_BOOTSTRAP_PASSWORD": "test-password",
+        "REFLOW_DSN_BACKEND": "fake",
     }
     proc = subprocess.Popen(
         [sys.executable, "-m", "uvicorn", "app.main:app",
@@ -80,13 +81,11 @@ def insert_chain(live_server, live_db):
 
     from tests.helpers import auth_httpx
 
-    def _make(csv="Reference,Part\nR1,10k\nR2,22k\nC1,100nF\n"):
+    def _make(csv="位号,数值\nR1,10k\nR2,22k\nC1,100nF\n"):
         _chain_uid[0] += 1
         with auth_httpx(live_server, follow_redirects=False) as c:
-            r = c.post("/board/new",
-                       data={"board_name": "CHAIN", "pcb_version": "v1",
-                             "bom_version": "bomA", "board_uid": f"CH{_chain_uid[0]}"},
-                       files={"file": ("bom.csv", csv.encode(), "text/csv")})
+            from tests.helpers import create_board, csv_bom
+            r = create_board(c, name=f"CH{_chain_uid[0]}", csv=csv_bom(csv))
             bid = int(r.headers["location"].split("?")[0].rsplit("/", 1)[-1])
             c.post(f"/board/{bid}/workspace/edit",
                    data={"reference": "C9", "op": "add", "part": "100nF"})
@@ -120,14 +119,8 @@ def seeded_server(live_server, tmp_path_factory):
     from tests.helpers import auth_httpx
 
     with auth_httpx(live_server, follow_redirects=False) as c:
-        c.post("/board/new", data={
-            "board_name": "TestBoard",
-            "pcb_version": "v1",
-            "bom_version": "bomA",
-            "board_uid": "SN001",
-        }, files={
-            "file": ("bom.csv", b"Reference,Part\nR1,10k\nC1,100nF\n", "text/csv"),
-        })
+        from tests.helpers import create_board
+        create_board(c, name="SN001", csv="位号,数值,型号\nR1,10k,\nC1,100nF,\n")
     return live_server
 
 

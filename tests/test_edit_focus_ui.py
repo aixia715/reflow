@@ -9,7 +9,7 @@ from tests.helpers import auth_httpx
 
 
 def _api_create_board(base, name="FocusBoard", pcb="v1", bom="bomA", uid="FZ1",
-                      csv="Reference,Part\nR1,10k\n"):
+                      csv="位号,数值\nR1,10k\n"):
     with auth_httpx(base, follow_redirects=False) as c:
         r = c.post("/board/new",
                    data={"board_name": name, "pcb_version": pcb,
@@ -30,9 +30,9 @@ def test_enter_in_part_input_refocuses_filter(live_server, page: Page):
     bid = _api_create_board(live_server, uid="FZ1")
     _goto_workspace_node(page, live_server, bid)
 
-    filter_input = page.locator("input[placeholder='筛选位号 / Part…']")
+    filter_input = page.locator("input[placeholder='筛选位号 / 数值 / 型号…']")
     ref_input = page.locator("input[placeholder='位号（自动补全）']")
-    part_input = page.locator("input[placeholder='新 Part 值']")
+    part_input = page.locator("input[placeholder='数值']")
 
     # 填写一次修改：R1 -> 22k，在 Part 输入框按回车提交
     ref_input.fill("R1")
@@ -50,7 +50,7 @@ def test_filter_focus_not_moved_on_validation_error(live_server, page: Page):
     bid = _api_create_board(live_server, name="ErrBoard", bom="bomErr", uid="ER1")
     _goto_workspace_node(page, live_server, bid)
 
-    part_input = page.locator("input[placeholder='新 Part 值']")
+    part_input = page.locator("input[placeholder='数值']")
     ref_input = page.locator("input[placeholder='位号（自动补全）']")
 
     # 修改一个不存在的位号 → 校验失败

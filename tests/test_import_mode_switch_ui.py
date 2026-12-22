@@ -11,7 +11,7 @@ from tests.helpers import auth_httpx
 
 
 def _api_create_board(base, name="ModeBoard", pcb="v1", bom="bomA", uid="MD1",
-                      csv="Reference,Part\nR1,10k\nC1,100nF\n"):
+                      csv="位号,数值\nR1,10k\nC1,100nF\n"):
     with auth_httpx(base, follow_redirects=False) as c:
         r = c.post("/board/new",
                    data={"board_name": name, "pcb_version": pcb,
@@ -73,7 +73,7 @@ def test_switch_mode_after_cancel_all_does_not_complain(live_server, page: Page)
     bid = _api_create_board(live_server, name="ModeBoard4", bom="bomD", uid="MD4")
     _open_import_panel(page, live_server, bid)
 
-    _pick_csv(page, "Reference,Part,OP\nR9,1k,add\n")
+    _pick_csv(page, "位号,数值,型号,操作\nR9,1k,add\n")
     preview = page.locator("#import-preview")
     expect(preview).to_contain_text("共 1 条修改")
 
@@ -91,7 +91,7 @@ def test_switch_mode_with_file_repreviews_in_new_mode(live_server, page: Page):
     _open_import_panel(page, live_server, bid)
 
     # 差异模式：CSV 只列 R1 → 只有 1 条修改，C1 不受影响
-    _pick_csv(page, "Reference,Part\nR1,22k\n")
+    _pick_csv(page, "位号,数值\nR1,22k\n")
     preview = page.locator("#import-preview")
     expect(preview).to_contain_text("共 1 条修改")
     assert "C1" not in preview.inner_text()
@@ -107,5 +107,5 @@ def test_selecting_file_still_triggers_preview(live_server, page: Page):
     bid = _api_create_board(live_server, name="ModeBoard3", bom="bomC", uid="MD3")
     _open_import_panel(page, live_server, bid)
 
-    _pick_csv(page, "Reference,Part,OP\nR9,1k,add\n")
+    _pick_csv(page, "位号,数值,型号,操作\nR9,1k,add\n")
     expect(page.locator("#import-preview")).to_contain_text("共 1 条修改")

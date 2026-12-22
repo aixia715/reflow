@@ -23,18 +23,25 @@ def _workspace(board_id):
 
 
 def test_migrate_nodes_revision_is_idempotent(tmp_path):
-    """老库补列后旧行还在；再启动一次不把已经涨过的版本号打回 0。"""
+    """v1.0 直接建带 revision 的新表；重复 init_db 不把版本号打回 0。"""
     db = tmp_path / "old.sqlite"
     conn = connect(str(db))
+    init_db(conn)
+    conn.execute("INSERT INTO board_types(name) VALUES('T')")
+    type_id = conn.execute("SELECT id FROM board_types").fetchone()["id"]
     conn.execute(
-        "CREATE TABLE nodes ("
-        " id INTEGER PRIMARY KEY AUTOINCREMENT,"
-        " board_id INTEGER NOT NULL, parent_id INTEGER,"
-        " message TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL,"
-        " is_committed INTEGER NOT NULL DEFAULT 0, committed_at TEXT)"
+        "INSERT INTO board_type_versions(board_type_id, version_name) VALUES(?, 'V1')",
+        (type_id,),
     )
+    version_id = conn.execute("SELECT id FROM board_type_versions").fetchone()["id"]
     conn.execute(
-        "INSERT INTO nodes(board_id, message, created_at, is_committed) VALUES(1,'旧节点','t',1)"
+        "INSERT INTO boards(name, version_id, mode) VALUES('旧板', ?, 'value')",
+        (version_id,),
+    )
+    board_id = conn.execute("SELECT id FROM boards").fetchone()["id"]
+    conn.execute(
+        "INSERT INTO nodes(board_id, message, created_at, is_committed) VALUES(?, '旧节点', 't', 1)",
+        (board_id,),
     )
     conn.commit()
     init_db(conn)

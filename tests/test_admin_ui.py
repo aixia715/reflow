@@ -130,14 +130,12 @@ def test_disabled_owner_panel_transfers_without_opening_board(page, live_server,
 
     page.goto(live_server + "/admin/users")
     boards = page.locator("#orphaned-boards")
-    versions = page.locator("#orphaned-versions")
     expect(boards).to_contain_text("UID-ORPHAN")
     expect(boards).to_contain_text("AlphaBoard")
+    expect(boards).to_contain_text("pcb-z9")
     expect(boards).not_to_contain_text("secret-4k7")
     expect(boards).not_to_contain_text("ZR9")
-    expect(versions).to_contain_text("pcb-z9")
-    expect(versions).to_contain_text("bom-z9")
-    expect(versions).not_to_contain_text("secret-4k7")
+    expect(page.locator("#orphaned-versions")).to_have_count(0)
     expect(page.locator("a[href^='/board/']")).to_have_count(0)
 
     boards.locator("input[name=username]").fill(newbie)

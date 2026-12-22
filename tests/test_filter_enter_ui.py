@@ -10,7 +10,7 @@ from tests.helpers import auth_httpx
 
 
 def _api_create_board(base, name="FilterBoard", pcb="v1", bom="bomA", uid="FB1",
-                      csv="Reference,Part\nR1,10k\nR2,22k\nC1,100nF\n"):
+                      csv="位号,数值\nR1,10k\nR2,22k\nC1,100nF\n"):
     with auth_httpx(base, follow_redirects=False) as c:
         r = c.post("/board/new",
                    data={"board_name": name, "pcb_version": pcb,
@@ -32,9 +32,9 @@ def test_filter_enter_uses_first_result_ref(live_server, page: Page):
     bid = _api_create_board(live_server, uid="FB1")
     _goto_workspace_node(page, live_server, bid)
 
-    filter_input = page.locator("input[placeholder='筛选位号 / Part…']")
+    filter_input = page.locator("input[placeholder='筛选位号 / 数值 / 型号…']")
     ref_input = page.locator("input[placeholder='位号（自动补全）']")
-    part_input = page.locator("input[placeholder='新 Part 值']")
+    part_input = page.locator("input[placeholder='数值']")
 
     # 只输入小写 "r"，会同时匹配 R1、R2 两行；筛选结果第一行是 R1(10k)
     filter_input.fill("r")
@@ -53,9 +53,9 @@ def test_filter_enter_no_match_keeps_typed(live_server, page: Page):
     bid = _api_create_board(live_server, name="NoMatch", uid="NM1", bom="bomB")
     _goto_workspace_node(page, live_server, bid)
 
-    filter_input = page.locator("input[placeholder='筛选位号 / Part…']")
+    filter_input = page.locator("input[placeholder='筛选位号 / 数值 / 型号…']")
     ref_input = page.locator("input[placeholder='位号（自动补全）']")
-    part_input = page.locator("input[placeholder='新 Part 值']")
+    part_input = page.locator("input[placeholder='数值']")
 
     filter_input.fill("Z9")
     filter_input.press("Enter")
@@ -80,10 +80,10 @@ def test_filter_enter_on_committed_node_opens_edit(live_server, page: Page):
     page.locator("a.tl-card", has_text="加 C9").click()
     page.wait_for_load_state("networkidle")
 
-    filter_input = page.locator("input[placeholder='筛选位号 / Part…']")
+    filter_input = page.locator("input[placeholder='筛选位号 / 数值 / 型号…']")
     details = page.locator("details.panel", has_text="修订")
     ref_input = page.locator("input[placeholder='位号（自动补全）']")
-    part_input = page.locator("input[placeholder='新 Part 值']")
+    part_input = page.locator("input[placeholder='数值']")
 
     # 折叠状态下修改区不可见
     expect(details).not_to_have_attribute("open", "")

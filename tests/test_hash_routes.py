@@ -13,7 +13,7 @@ def _setup_board(client):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     return int(r.headers["location"].split("?")[0].rsplit("/", 1)[-1])
 

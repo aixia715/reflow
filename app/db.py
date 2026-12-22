@@ -1,27 +1,41 @@
 import sqlite3
 
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS boards_hierarchy (
+CREATE TABLE IF NOT EXISTS board_types (
+    id    INTEGER PRIMARY KEY AUTOINCREMENT,
+    name  TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS board_type_versions (
+    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
+    board_type_id      INTEGER NOT NULL REFERENCES board_types(id),
+    version_name       TEXT NOT NULL,
+    pcb_label          TEXT NOT NULL DEFAULT '',
+    dsn_path           TEXT,
+    brd_path           TEXT,
+    non_physical_json  TEXT NOT NULL DEFAULT '[]',
+    UNIQUE(board_type_id, version_name)
+);
+
+CREATE TABLE IF NOT EXISTS boards (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    board_name  TEXT NOT NULL,
-    pcb_version TEXT NOT NULL,
-    bom_version TEXT NOT NULL,
-    board_uid   TEXT NOT NULL
+    name        TEXT NOT NULL UNIQUE,
+    version_id  INTEGER NOT NULL REFERENCES board_type_versions(id),
+    mode        TEXT NOT NULL CHECK(mode IN ('value','model')),
+    notes       TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS initial_bom (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    board_name  TEXT NOT NULL,
-    pcb_version TEXT NOT NULL,
-    bom_version TEXT NOT NULL,
+    board_id    INTEGER NOT NULL REFERENCES boards(id),
     reference   TEXT NOT NULL,
-    part        TEXT NOT NULL,
-    UNIQUE(board_name, pcb_version, bom_version, reference)
+    value       TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (board_id, reference)
 );
 
 CREATE TABLE IF NOT EXISTS nodes (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
-    board_id     INTEGER NOT NULL REFERENCES boards_hierarchy(id),
+    board_id     INTEGER NOT NULL REFERENCES boards(id),
     parent_id    INTEGER REFERENCES nodes(id),
     message      TEXT NOT NULL DEFAULT '',
     description  TEXT NOT NULL DEFAULT '',
@@ -37,8 +51,14 @@ CREATE TABLE IF NOT EXISTS node_changes (
     node_id   INTEGER NOT NULL REFERENCES nodes(id),
     reference TEXT NOT NULL,
     op        TEXT NOT NULL CHECK(op IN ('add','modify','remove')),
-    part      TEXT,
+    value     TEXT,
+    model     TEXT,
     UNIQUE(node_id, reference)
+);
+
+CREATE TABLE IF NOT EXISTS node_schematics (
+    node_id      INTEGER PRIMARY KEY REFERENCES nodes(id),
+    storage_path TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS edit_log (
@@ -50,12 +70,13 @@ CREATE TABLE IF NOT EXISTS edit_log (
     op         TEXT NOT NULL,
     source     TEXT NOT NULL CHECK(source IN ('direct','propagated')),
     created_at TEXT NOT NULL,
-    note       TEXT
+    note       TEXT,
+    actor_user_id INTEGER REFERENCES users(id)
 );
 
 CREATE TABLE IF NOT EXISTS hard_changes (
     id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    board_id    INTEGER NOT NULL REFERENCES boards_hierarchy(id),
+    board_id    INTEGER NOT NULL REFERENCES boards(id),
     title       TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     occurred_at TEXT NOT NULL,
@@ -81,23 +102,23 @@ CREATE TABLE IF NOT EXISTS node_attachments (
 
 CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    username      TEXT NOT NULL UNIQUE,          -- 小写后的登录名
+    username      TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
-    is_admin      INTEGER NOT NULL DEFAULT 0,    -- 1 = 系统管理员
-    disabled_at   TEXT,                          -- NULL = 可登录
+    is_admin      INTEGER NOT NULL DEFAULT 0,
+    disabled_at   TEXT,
     created_at    TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id      INTEGER NOT NULL REFERENCES users(id),
-    token_hash   TEXT NOT NULL UNIQUE,           -- sha256(cookie 原文)
+    token_hash   TEXT NOT NULL UNIQUE,
     created_at   TEXT NOT NULL,
     expires_at   TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS board_members (
-    board_id   INTEGER NOT NULL REFERENCES boards_hierarchy(id) ON DELETE CASCADE,
+    board_id   INTEGER NOT NULL REFERENCES boards(id) ON DELETE CASCADE,
     user_id    INTEGER NOT NULL REFERENCES users(id),
     role       TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')),
     created_at TEXT NOT NULL,
@@ -107,16 +128,9 @@ CREATE TABLE IF NOT EXISTS board_members (
 CREATE UNIQUE INDEX IF NOT EXISTS board_one_owner
     ON board_members(board_id) WHERE role = 'owner';
 
-CREATE TABLE IF NOT EXISTS bom_versions (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    board_name    TEXT NOT NULL,
-    pcb_version   TEXT NOT NULL,
-    bom_version   TEXT NOT NULL,
-    owner_user_id INTEGER NOT NULL REFERENCES users(id),
-    revision      INTEGER NOT NULL DEFAULT 0,
-    revised_by    INTEGER REFERENCES users(id),
-    created_at    TEXT NOT NULL,
-    UNIQUE(board_name, pcb_version, bom_version)
+CREATE TABLE IF NOT EXISTS settings (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
 );
 """
 
@@ -132,28 +146,12 @@ def connect(path: str = "reflow.sqlite") -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection, *, assign_version_owners: bool = True) -> None:
-    """建表并做幂等迁移。
+    """建 v1.0 表。不迁移旧库数据：旧表名对不上时由部署方清库重建。
 
-    assign_version_owners 为假时不把尚无负责人的 BOM 版本归给最早的管理员，
-    留给 `assign-orphans` 按命令行指定的人来补。
+    assign_version_owners 保留给旧调用点，v1.0 已无 BOM 版本负责人。
     """
-    conn.executescript(SCHEMA)
-    _migrate(conn)
-    # 延迟导入：models 不依赖 db，但 db 在迁移末尾要认领无主数据
-    from app.models import backfill_bom_version_owners, backfill_owners_if_unassigned
-    backfill_owners_if_unassigned(conn)
-    if assign_version_owners:
-        backfill_bom_version_owners(conn)
-    conn.commit()
-
-
-def _migrate(conn: sqlite3.Connection) -> None:
-    """对已有库做幂等增量迁移。不重建 edit_log，旧行原样保留。"""
-    # nodes.description：老库无此列时补上（CREATE TABLE IF NOT EXISTS 不会改已存在的表）
-    cols = {r["name"] for r in conn.execute("PRAGMA table_info(nodes)")}
-    if "description" not in cols:
-        conn.execute("ALTER TABLE nodes ADD COLUMN description TEXT NOT NULL DEFAULT ''")
-    # 老库没有这三张表时补上。与 SCHEMA 同一份语句，重复执行无副作用。
+    del assign_version_owners
+    # users 必须先于带外键的 nodes / edit_log
     conn.executescript(
         """
         CREATE TABLE IF NOT EXISTS users (
@@ -164,49 +162,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
             disabled_at   TEXT,
             created_at    TEXT NOT NULL
         );
-        CREATE TABLE IF NOT EXISTS sessions (
-            id           INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id      INTEGER NOT NULL REFERENCES users(id),
-            token_hash   TEXT NOT NULL UNIQUE,
-            created_at   TEXT NOT NULL,
-            expires_at   TEXT NOT NULL
-        );
-        CREATE TABLE IF NOT EXISTS board_members (
-            board_id   INTEGER NOT NULL REFERENCES boards_hierarchy(id) ON DELETE CASCADE,
-            user_id    INTEGER NOT NULL REFERENCES users(id),
-            role       TEXT NOT NULL CHECK(role IN ('owner','editor','viewer')),
-            created_at TEXT NOT NULL,
-            PRIMARY KEY (board_id, user_id)
-        );
-        CREATE UNIQUE INDEX IF NOT EXISTS board_one_owner
-            ON board_members(board_id) WHERE role = 'owner';
-        CREATE TABLE IF NOT EXISTS bom_versions (
-            id            INTEGER PRIMARY KEY AUTOINCREMENT,
-            board_name    TEXT NOT NULL,
-            pcb_version   TEXT NOT NULL,
-            bom_version   TEXT NOT NULL,
-            owner_user_id INTEGER NOT NULL REFERENCES users(id),
-            revision      INTEGER NOT NULL DEFAULT 0,
-            revised_by    INTEGER REFERENCES users(id),
-            created_at    TEXT NOT NULL,
-            UNIQUE(board_name, pcb_version, bom_version)
-        );
         """
     )
-    # 操作人。旧行留空，不重建表、不回填。用户只停用不删，这列不会悬空。
-    log_cols = {r["name"] for r in conn.execute("PRAGMA table_info(edit_log)")}
-    if "actor_user_id" not in log_cols:
-        conn.execute(
-            "ALTER TABLE edit_log ADD COLUMN actor_user_id INTEGER REFERENCES users(id)"
-        )
-    # 节点乐观锁。旧行 revision 为 0、revised_by 为空。users 表先建好再加外键列。
-    # 重新读列：上面可能刚给老库补过 description，开头那份 cols 已经过期。
-    node_cols = {r["name"] for r in conn.execute("PRAGMA table_info(nodes)")}
-    if "revision" not in node_cols:
-        conn.execute(
-            "ALTER TABLE nodes ADD COLUMN revision INTEGER NOT NULL DEFAULT 0"
-        )
-    if "revised_by" not in node_cols:
-        conn.execute(
-            "ALTER TABLE nodes ADD COLUMN revised_by INTEGER REFERENCES users(id)"
-        )
+    conn.executescript(SCHEMA)
+    from app.models import backfill_owners_if_unassigned
+    backfill_owners_if_unassigned(conn)
+    conn.commit()

@@ -1,10 +1,20 @@
 import sqlite3
+from app.bom import format_part, part_of
 from app.models import _now
+
+
+def _log_text(raw) -> str | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        return raw
+    part = part_of(raw)
+    return None if part is None else format_part(part)
 
 
 def record_edit(
     conn: sqlite3.Connection, node_id: int, reference: str,
-    old_part: str | None, new_part: str | None,
+    old_part, new_part,
     op: str, source: str, note: str | None = None,
     *, actor_user_id: int | None = None,
     commit: bool = True,
@@ -18,7 +28,8 @@ def record_edit(
     conn.execute(
         "INSERT INTO edit_log(node_id,reference,old_part,new_part,op,source,created_at,note,actor_user_id)"
         " VALUES(?,?,?,?,?,?,?,?,?)",
-        (node_id, reference, old_part, new_part, op, source, _now(), note, actor_user_id),
+        (node_id, reference, _log_text(old_part), _log_text(new_part),
+         op, source, _now(), note, actor_user_id),
     )
     if commit:
         conn.commit()

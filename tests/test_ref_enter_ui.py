@@ -11,7 +11,7 @@ import httpx
 from playwright.sync_api import Page, expect
 from tests.helpers import auth_httpx
 
-CSV = "Reference,Part\nR1,10k\nR2,22k\nC1,100nF\n"
+CSV = "位号,数值\nR1,10k\nR2,22k\nC1,100nF\n"
 _uid = [0]
 
 
@@ -43,7 +43,7 @@ def _goto_insert(page: Page, base: str, chain):
 
 def _boxes(page: Page):
     return (page.locator("input[placeholder='位号（自动补全）']"),
-            page.locator("input[placeholder='新 Part 值']"))
+            page.locator("input[placeholder='数值']"))
 
 
 # ---------------------------------------------------------------- 工作区草稿

@@ -42,10 +42,10 @@ def test_copy_to_draft_copies_changeset(client):
     assert r.status_code == 200
     conn = get_conn()
     ws = _workspace_id(board_id)
-    assert models.get_change(conn, ws, "R1") == {
-        "reference": "R1", "op": "modify", "part": "47k"}
-    assert models.get_change(conn, ws, "C9") == {
-        "reference": "C9", "op": "add", "part": "1uF"}
+    r1 = models.get_change(conn, ws, "R1")
+    assert r1["reference"] == "R1" and r1["op"] == "modify" and r1["part"] == "47k"
+    c9 = models.get_change(conn, ws, "C9")
+    assert c9["reference"] == "C9" and c9["op"] == "add" and c9["part"] == "1uF"
 
 
 def test_copy_to_draft_includes_remove_op(client):

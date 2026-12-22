@@ -12,7 +12,7 @@ def _channels(rgb: str) -> list[int]:
     return [int(x) for x in re.findall(r"\d+", rgb)][:3]
 
 
-def _new_board(base, name, bom, uid, csv="Reference,Part\nR1,10k\nC1,100nF\n"):
+def _new_board(base, name, bom, uid, csv="位号,数值\nR1,10k\nC1,100nF\n"):
     with auth_httpx(base, follow_redirects=False) as client:
         response = client.post(
             "/board/new",

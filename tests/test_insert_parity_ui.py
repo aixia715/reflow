@@ -7,7 +7,7 @@
 """
 from playwright.sync_api import Page, expect
 
-CSV = "Reference,Part\nR1,10k\nR2,22k\nC1,100nF\n"
+CSV = "位号,数值\nR1,10k\nR2,22k\nC1,100nF\n"
 _uid = [0]
 
 
@@ -30,7 +30,7 @@ def _add(page: Page, ref: str, part: str, op_label: str | None = None,
     if op_label:
         page.locator(".edit-form .seg label", has_text=op_label).click()
     if part is not None:
-        page.locator("input[placeholder='新 Part 值']").fill(part)
+        page.locator("input[placeholder='数值']").fill(part)
     page.get_by_role("button", name="添加这条").click()
     if expect_row:
         expect(page.locator(".change-row", has_text=ref)).to_be_visible()
@@ -76,9 +76,9 @@ def test_add_shows_toast(live_server, insert_chain, page: Page):
 def test_filter_enter_takes_first_visible_row(live_server, insert_chain, page: Page):
     """筛选框回车取筛选结果第一行的位号与 Part，与工作区 issue #65 的行为一致。"""
     _goto_insert(page, live_server, insert_chain)
-    filt = page.locator("input[placeholder='筛选位号 / Part…']")
+    filt = page.locator("input[placeholder='筛选位号 / 数值 / 型号…']")
     ref_in = page.locator("input[placeholder='位号（自动补全）']")
-    part_in = page.locator("input[placeholder='新 Part 值']")
+    part_in = page.locator("input[placeholder='数值']")
 
     filt.fill("r")            # 匹配 R1(10k)、R2(22k)，首行 R1
     filt.press("Enter")
@@ -91,7 +91,7 @@ def test_filter_enter_takes_first_visible_row(live_server, insert_chain, page: P
 def test_filter_enter_no_match_keeps_typed(live_server, insert_chain, page: Page):
     """无匹配时退回键入值，同工作区。"""
     _goto_insert(page, live_server, insert_chain)
-    filt = page.locator("input[placeholder='筛选位号 / Part…']")
+    filt = page.locator("input[placeholder='筛选位号 / 数值 / 型号…']")
     filt.fill("Z9")
     filt.press("Enter")
     expect(page.locator("input[placeholder='位号（自动补全）']")).to_have_value("Z9")
@@ -212,7 +212,7 @@ def test_late_response_does_not_wipe_new_part_for_same_ref(
     _add(page, "R1", "47k")
 
     ref_in = page.locator("input[placeholder='位号（自动补全）']")
-    part_in = page.locator("input[placeholder='新 Part 值']")
+    part_in = page.locator("input[placeholder='数值']")
     ref_in.fill("R1")
     part_in.fill("48k")
     _late_checked(page, "R1", "modify", "47k")

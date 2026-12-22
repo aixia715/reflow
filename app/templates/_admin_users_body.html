@@ -108,7 +108,7 @@
     <table class="bom">
       <thead>
         <tr>
-          <th>单板名称</th><th>PCB 版本</th><th>BOM 版本</th><th>单板 ID</th><th>所有者</th><th></th>
+          <th>板型</th><th>PCB 标签</th><th>版本</th><th>单板名称</th><th>所有者</th><th></th>
         </tr>
       </thead>
       <tbody>
@@ -136,38 +136,4 @@
     {% endif %}
   </div>
 
-  <div class="panel" id="orphaned-versions">
-    <div class="panel-title">负责人已停用的 BOM 版本</div>
-    <p class="muted">只列出三个名称和登录名，不展示初始清单。转让只更换负责人，各块单板的成员不变。</p>
-    {% if not orphan_versions %}
-    <p class="empty">没有负责人已停用的 BOM 版本。</p>
-    {% else %}
-    <div class="table-scroll">
-    <table class="bom">
-      <thead>
-        <tr><th>单板名称</th><th>PCB 版本</th><th>BOM 版本</th><th>负责人</th><th></th></tr>
-      </thead>
-      <tbody>
-      {% for v in orphan_versions %}
-      <tr>
-        <td>{{ v.board_name }}</td>
-        <td>{{ v.pcb_version }}</td>
-        <td>{{ v.bom_version }}</td>
-        <td>{{ v.owner_username }}</td>
-        <td class="row-actions">
-          <form class="inline-form" hx-post="/admin/bom-versions/{{ v.id }}/transfer"
-                hx-target="#admin-body" hx-swap="outerHTML"
-                hx-confirm="确认把这个 BOM 版本的负责人换成输入的登录名？各块单板的成员不会变。">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-            <input class="input" name="username" placeholder="登录名" autocomplete="off" required>
-            <button class="btn" type="submit">转让</button>
-          </form>
-        </td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
-    </div>
-    {% endif %}
-  </div>
 </div>

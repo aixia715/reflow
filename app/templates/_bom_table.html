@@ -1,7 +1,7 @@
 <div class="toolbar">
   <span class="input-clearable">
-    <input class="input" placeholder="筛选位号 / Part…" x-model="q" x-ref="filterInput"
-           @keydown.enter.prevent="if (q.trim()) { const row = firstVisibleRow(); const ref = row ? row.dataset.ref : q.trim(); const part = row ? row.dataset.part : ''; fill(ref,'modify',part); $nextTick(() => $refs.partInput && $refs.partInput.select()); }">
+    <input class="input" placeholder="筛选位号 / 数值 / 型号…" x-model="q" x-ref="filterInput"
+           @keydown.enter.prevent="if (q.trim()) { const row = firstVisibleRow(); const ref = row ? row.dataset.ref : q.trim(); const value = row ? (row.dataset.value || '') : ''; const model = row ? (row.dataset.model || '') : ''; fill(ref,'modify', value, model); $nextTick(() => $refs.partInput && $refs.partInput.select()); }">
     <button type="button" class="input-clear" x-show="q" x-cloak
             @click="q=''" title="清空" tabindex="-1">×</button>
   </span>
@@ -13,23 +13,31 @@
 </div>
 <div class="table-scroll">
 <table class="bom">
-  <thead><tr><th>位号</th><th>Part</th><th>状态</th><th></th></tr></thead>
+  <thead><tr><th>位号</th>
+    {% if value_first %}<th>数值</th><th>型号</th>{% else %}<th>型号</th><th>数值</th>{% endif %}
+    <th>状态</th><th></th></tr></thead>
   <tbody>
   {% for r in rows %}
-  <tr data-ref="{{ r.reference }}" data-part="{{ r.part }}" data-state="{{ r.state or '' }}"
+  <tr data-ref="{{ r.reference }}" data-part="{{ r.part }}" data-value="{{ r.value }}" data-model="{{ r.model }}" data-state="{{ r.state or '' }}"
       data-removed="0" x-show="rowVisible($el)"
       class="{% if r.state == 'mine' %}row-{{ r.op }}{% endif %}">
     <td><code>{{ r.reference }}</code></td>
-    <td>{{ r.part }}{% if r.state == 'mine' and r.op == 'modify' and r.old %}<span class="old-val">{{ r.old }}</span>{% endif %}</td>
+    {% if value_first %}
+    <td>{{ r.value }}{% if r.state == 'mine' and r.op == 'modify' and r.old %}<span class="old-val">{{ r.old }}</span>{% endif %}</td>
+    <td>{{ r.model }}</td>
+    {% else %}
+    <td>{{ r.model }}</td>
+    <td>{{ r.value }}{% if r.state == 'mine' and r.op == 'modify' and r.old %}<span class="old-val">{{ r.old }}</span>{% endif %}</td>
+    {% endif %}
     <td>
       {% if r.state == 'mine' %}
       <span class="badge {{ 'badge-green' if r.op == 'add' else 'badge-yellow' }}">本节点 · {{ {'add':'新增','modify':'修改'}[r.op] }}</span>
       {% endif %}
     </td>
     <td class="row-actions">
-      {% if can_edit and node.parent_id is not none %}
+      {% if can_edit %}
       <button type="button" class="icon-btn hover-only" title="修改" aria-label="修改"
-              @click='fill({{ r.reference | tojson }}, "modify", {{ r.part | tojson }})'>
+              @click='fill({{ r.reference | tojson }}, "modify", {{ r.value | tojson }}, {{ r.model | tojson }})'>
         <svg class="ico"><use href="#icon-pencil"></use></svg>
       </button>
       {% endif %}
@@ -49,7 +57,13 @@
       data-removed="1" x-show="rowVisible($el)"
       class="{% if r.state == 'mine' %}row-remove{% endif %}">
     <td><code>{{ r.reference }}</code></td>
-    <td><span class="strike">{{ r.part or '—' }}</span></td>
+    {% if value_first %}
+    <td><span class="strike">{{ r.value or '—' }}</span></td>
+    <td><span class="strike">{{ r.model or '—' }}</span></td>
+    {% else %}
+    <td><span class="strike">{{ r.model or '—' }}</span></td>
+    <td><span class="strike">{{ r.value or '—' }}</span></td>
+    {% endif %}
     <td>
       {% if r.state == 'mine' %}
       <span class="badge badge-red">本节点 · 不贴</span>
@@ -65,8 +79,8 @@
               hx-target="#bom" hx-swap="innerHTML">
         <svg class="ico"><use href="#icon-undo"></use></svg>
       </button>
-      {% elif can_edit and node.parent_id is not none %}
-      <button type="button" class="btn-link hover-only" @click='fill({{ r.reference | tojson }}, "add", "")'>恢复贴装</button>
+      {% elif can_edit %}
+      <button type="button" class="btn-link hover-only" @click='fill({{ r.reference | tojson }}, "add", "", "")'>恢复贴装</button>
       {% endif %}
     </td>
   </tr>

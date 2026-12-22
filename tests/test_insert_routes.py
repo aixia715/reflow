@@ -14,7 +14,7 @@ def _setup_chain(client, uid="3"):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": uid},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     board_id = int(r.headers["location"].split("?")[0].rsplit("/", 1)[-1])
     client.post(f"/board/{board_id}/workspace/edit",

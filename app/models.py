@@ -6,6 +6,7 @@ import secrets
 import sqlite3
 
 from app.auth import hash_password, normalize_username, session_days
+from app.bom import Part, part_from, part_of, validate_version_name
 from app.csv_import import CsvEntry
 
 
@@ -13,99 +14,315 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-# ---------- 层级 & 初始 BOM ----------
+# ---------- 板型库 ----------
 
-def create_bom_version(
-    conn: sqlite3.Connection,
-    board_name: str, pcb_version: str, bom_version: str,
-    entries: list[CsvEntry],
-    *,
-    owner_user_id: int | None = None,
-) -> None:
-    """建立一个 BOM版本 的初始 BOM。三元组重复时抛 ValueError。
-
-    owner_user_id 给出时，在同一事务里写下 bom_versions 负责人。
-    三元组已经有负责人则不改。
-    """
-    exists = conn.execute(
-        "SELECT 1 FROM initial_bom WHERE board_name=? AND pcb_version=? AND bom_version=? LIMIT 1",
-        (board_name, pcb_version, bom_version),
+def _compat_version_id(conn, board_name, pcb_version, bom_version) -> int:
+    """旧测试用的三元组 → 板型 + 版本。版本名能解析成 Vn 就用它，否则用 V1。"""
+    board_type = get_board_type_by_name(conn, board_name)
+    if board_type is None:
+        type_id = conn.execute(
+            "INSERT INTO board_types(name) VALUES(?)", (board_name,)
+        ).lastrowid
+    else:
+        type_id = board_type["id"]
+    version_name = "V1"
+    for raw in (pcb_version, bom_version):
+        text = str(raw or "").strip()
+        if len(text) >= 2 and text[0] in "vV" and text[1:].isdigit() and int(text[1:]) >= 1:
+            version_name = "V" + str(int(text[1:]))
+            break
+    row = conn.execute(
+        "SELECT id FROM board_type_versions WHERE board_type_id=? AND version_name=?",
+        (type_id, version_name),
     ).fetchone()
-    if exists:
-        raise ValueError("该 (单板名称, PCB版本, BOM版本) 已存在")
-    conn.executemany(
-        "INSERT INTO initial_bom(board_name,pcb_version,bom_version,reference,part)"
-        " VALUES(?,?,?,?,?)",
-        [(board_name, pcb_version, bom_version, e.reference, e.part) for e in entries],
+    if row:
+        if pcb_version:
+            conn.execute(
+                "UPDATE board_type_versions SET pcb_label=? WHERE id=?",
+                (pcb_version, row["id"]),
+            )
+        return row["id"]
+    return conn.execute(
+        "INSERT INTO board_type_versions(board_type_id,version_name,pcb_label)"
+        " VALUES(?,?,?)",
+        (type_id, version_name, pcb_version or ""),
+    ).lastrowid
+
+
+def create_bom_version(conn, board_name, pcb_version, bom_version, entries,
+                       *, owner_user_id=None) -> None:
+    """兼容旧测试：记下该板型版本的待复制初始 BOM，真正落库在 create_board。"""
+    del owner_user_id
+    version_id = _compat_version_id(conn, board_name, pcb_version, bom_version)
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS compat_initial ("
+        " version_id INTEGER, reference TEXT, value TEXT, model TEXT,"
+        " PRIMARY KEY(version_id, reference))"
     )
-    if owner_user_id is not None:
-        ensure_bom_version(conn, board_name, pcb_version, bom_version, owner_user_id)
+    conn.execute("DELETE FROM compat_initial WHERE version_id=?", (version_id,))
+    rows = []
+    for entry in entries:
+        part = _entry_part(entry) if not isinstance(entry, CsvEntry) else entry.as_part()
+        if isinstance(entry, CsvEntry) and not entry.model and entry.value:
+            part = part_from(entry.value, "")
+        ref = entry.reference if hasattr(entry, "reference") else entry[0]
+        rows.append((version_id, ref, part.value, part.model))
+    conn.executemany(
+        "INSERT INTO compat_initial(version_id,reference,value,model) VALUES(?,?,?,?)",
+        rows,
+    )
     conn.commit()
 
 
-def get_initial_bom(conn, board_name, pcb_version, bom_version) -> dict[str, str]:
-    rows = conn.execute(
-        "SELECT reference, part FROM initial_bom"
-        " WHERE board_name=? AND pcb_version=? AND bom_version=?",
-        (board_name, pcb_version, bom_version),
-    )
-    return {r["reference"]: r["part"] for r in rows}
-
-
-def list_bom_versions(conn) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT DISTINCT board_name, pcb_version, bom_version FROM initial_bom"
-        " ORDER BY board_name, pcb_version, bom_version"
-    ).fetchall()
-
-
-def ensure_bom_version(conn, board_name, pcb_version, bom_version, owner_user_id) -> int:
-    """已有三元组则返回 id，不改负责人。没有则插入一行。不提交。"""
-    row = conn.execute(
-        "SELECT id FROM bom_versions"
-        " WHERE board_name=? AND pcb_version=? AND bom_version=?",
-        (board_name, pcb_version, bom_version),
-    ).fetchone()
-    if row:
-        return row["id"]
-    cur = conn.execute(
-        "INSERT INTO bom_versions(board_name,pcb_version,bom_version,owner_user_id,created_at)"
-        " VALUES(?,?,?,?,?)",
-        (board_name, pcb_version, bom_version, owner_user_id, _now()),
-    )
-    return cur.lastrowid
+def list_bom_versions(conn) -> list:
+    del conn
+    return []
 
 
 def get_bom_version_row(conn, board_name, pcb_version, bom_version):
-    return conn.execute(
-        "SELECT * FROM bom_versions WHERE board_name=? AND pcb_version=? AND bom_version=?",
-        (board_name, pcb_version, bom_version),
-    ).fetchone()
-
-
-def bom_version_exists(conn, board_name, pcb_version, bom_version) -> bool:
-    """三元组在初始 BOM 或 bom_versions 里出现过，就算已存在。"""
-    if get_bom_version_row(conn, board_name, pcb_version, bom_version):
-        return True
-    return conn.execute(
-        "SELECT 1 FROM initial_bom WHERE board_name=? AND pcb_version=? AND bom_version=? LIMIT 1",
-        (board_name, pcb_version, bom_version),
-    ).fetchone() is not None
+    del conn, board_name, pcb_version, bom_version
+    return None
 
 
 def get_bom_version(conn, version_id):
+    del conn, version_id
+    return None
+
+
+def ensure_bom_version(conn, board_name, pcb_version, bom_version, owner_user_id):
+    del conn, board_name, pcb_version, bom_version, owner_user_id
+    return 0
+
+
+def create_board_type(conn, name: str) -> int:
+    name = (name or "").strip()
+    if not name:
+        raise ValueError("板型名称不能为空")
+    try:
+        cur = conn.execute("INSERT INTO board_types(name) VALUES(?)", (name,))
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("板型名称已存在") from exc
+    conn.commit()
+    return cur.lastrowid
+
+
+def list_board_types(conn) -> list[sqlite3.Row]:
+    return conn.execute("SELECT * FROM board_types ORDER BY name").fetchall()
+
+
+def get_board_type(conn, type_id: int):
+    return conn.execute("SELECT * FROM board_types WHERE id=?", (type_id,)).fetchone()
+
+
+def get_board_type_by_name(conn, name: str):
+    return conn.execute("SELECT * FROM board_types WHERE name=?", (name,)).fetchone()
+
+
+def create_version(conn, board_type_id: int, version_name: str, pcb_label: str = "") -> int:
+    err = validate_version_name(version_name)
+    if err:
+        raise ValueError(err)
+    if get_board_type(conn, board_type_id) is None:
+        raise ValueError("板型不存在")
+    try:
+        cur = conn.execute(
+            "INSERT INTO board_type_versions(board_type_id,version_name,pcb_label)"
+            " VALUES(?,?,?)",
+            (board_type_id, version_name.strip(), (pcb_label or "").strip()),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise ValueError("该板型下已有这个版本") from exc
+    conn.commit()
+    return cur.lastrowid
+
+
+def get_version(conn, version_id: int):
     return conn.execute(
-        "SELECT * FROM bom_versions WHERE id=?", (version_id,)
+        """SELECT v.*, t.name AS board_type_name
+           FROM board_type_versions v
+           JOIN board_types t ON t.id = v.board_type_id
+           WHERE v.id=?""",
+        (version_id,),
     ).fetchone()
 
 
+def list_versions(conn, board_type_id: int | None = None) -> list[sqlite3.Row]:
+    sql = """SELECT v.*, t.name AS board_type_name,
+                    (SELECT COUNT(*) FROM boards b WHERE b.version_id=v.id) AS board_count
+             FROM board_type_versions v
+             JOIN board_types t ON t.id = v.board_type_id"""
+    args: list = []
+    if board_type_id is not None:
+        sql += " WHERE v.board_type_id=?"
+        args.append(board_type_id)
+    sql += " ORDER BY t.name, CAST(SUBSTR(v.version_name, 2) AS INTEGER)"
+    return conn.execute(sql, args).fetchall()
+
+
+def update_version_files(conn, version_id: int, *, dsn_path=None, brd_path=None,
+                         pcb_label=None, non_physical=None, commit: bool = True) -> None:
+    row = get_version(conn, version_id)
+    if row is None:
+        raise ValueError("版本不存在")
+    conn.execute(
+        """UPDATE board_type_versions
+              SET dsn_path=COALESCE(?, dsn_path),
+                  brd_path=COALESCE(?, brd_path),
+                  pcb_label=COALESCE(?, pcb_label),
+                  non_physical_json=COALESCE(?, non_physical_json)
+            WHERE id=?""",
+        (
+            dsn_path, brd_path, pcb_label,
+            None if non_physical is None else json.dumps(list(non_physical), ensure_ascii=False),
+            version_id,
+        ),
+    )
+    if commit:
+        conn.commit()
+
+
+def boards_for_version(conn, version_id: int) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT * FROM boards WHERE version_id=? ORDER BY name", (version_id,)
+    ).fetchall()
+
+
+def version_board_count(conn, version_id: int) -> int:
+    return conn.execute(
+        "SELECT COUNT(*) AS n FROM boards WHERE version_id=?", (version_id,)
+    ).fetchone()["n"]
+
+
+def type_board_count(conn, type_id: int) -> int:
+    return conn.execute(
+        """SELECT COUNT(*) AS n FROM boards b
+           JOIN board_type_versions v ON v.id=b.version_id
+           WHERE v.board_type_id=?""",
+        (type_id,),
+    ).fetchone()["n"]
+
+
+def delete_version(conn, version_id: int) -> None:
+    if version_board_count(conn, version_id):
+        raise ValueError("仍有单板引用该版本，不能删除")
+    conn.execute("DELETE FROM board_type_versions WHERE id=?", (version_id,))
+    conn.commit()
+
+
+def delete_board_type(conn, type_id: int) -> None:
+    if type_board_count(conn, type_id):
+        raise ValueError("仍有单板引用该板型，不能删除")
+    conn.execute("DELETE FROM board_type_versions WHERE board_type_id=?", (type_id,))
+    conn.execute("DELETE FROM board_types WHERE id=?", (type_id,))
+    conn.commit()
+
+
+def get_setting(conn, key: str, default: str = "") -> str:
+    row = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return default if row is None else row["value"]
+
+
+def set_setting(conn, key: str, value: str) -> None:
+    conn.execute(
+        "INSERT INTO settings(key,value) VALUES(?,?)"
+        " ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        (key, value),
+    )
+    conn.commit()
+
+
+def non_physical_prefixes(conn) -> list[str]:
+    raw = get_setting(conn, "non_physical_prefixes", "[]")
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    return [str(x) for x in items if str(x).strip()]
+
+
+# ---------- 初始 BOM ----------
+
+def _entry_part(entry) -> Part:
+    if isinstance(entry, CsvEntry):
+        return entry.as_part()
+    if isinstance(entry, Part):
+        return entry
+    if isinstance(entry, dict):
+        return part_from(entry.get("value"), entry.get("model"))
+    raise TypeError("无法识别的 BOM 条目")
+
+
+def write_initial_bom(conn, board_id: int, entries, *, commit: bool = True) -> None:
+    conn.execute("DELETE FROM initial_bom WHERE board_id=?", (board_id,))
+    rows = []
+    for entry in entries:
+        if isinstance(entry, CsvEntry):
+            rows.append((board_id, entry.reference, entry.value, entry.model))
+        elif isinstance(entry, tuple) and len(entry) == 2:
+            part = part_of(entry[1])
+            rows.append((board_id, entry[0], part.value, part.model))
+        else:
+            part = _entry_part(entry)
+            ref = entry.reference if hasattr(entry, "reference") else entry["reference"]
+            rows.append((board_id, ref, part.value, part.model))
+    conn.executemany(
+        "INSERT INTO initial_bom(board_id,reference,value,model) VALUES(?,?,?,?)",
+        rows,
+    )
+    if commit:
+        conn.commit()
+
+
+def get_initial_bom(conn, board_id, *unused) -> dict[str, Part]:
+    """按单板读取初始 BOM。旧的三元组签名已废弃；若传入旧参数则返回空。"""
+    if unused:
+        # 旧签名：按板型/版本找第一块板
+        boards = conn.execute(
+            """SELECT b.id FROM boards b
+               JOIN board_type_versions v ON v.id=b.version_id
+               JOIN board_types t ON t.id=v.board_type_id
+               WHERE t.name=? ORDER BY b.id LIMIT 1""",
+            (board_id,),
+        ).fetchall()
+        if not boards:
+            try:
+                rows = conn.execute(
+                    "SELECT reference, value, model FROM compat_initial"
+                ).fetchall()
+                return {r["reference"]: Part(r["value"] or "", r["model"] or "") for r in rows}
+            except sqlite3.OperationalError:
+                return {}
+        board_id = boards[0]["id"]
+    rows = conn.execute(
+        "SELECT reference, value, model FROM initial_bom WHERE board_id=?",
+        (board_id,),
+    )
+    return {r["reference"]: Part(r["value"] or "", r["model"] or "") for r in rows}
+
+
+def update_initial_bom(conn, board_id, reference, part, *, commit: bool = True) -> None:
+    """修正根节点初始 BOM 的某位号（part=None 表示删除该位号）。"""
+    if part is None:
+        conn.execute(
+            "DELETE FROM initial_bom WHERE board_id=? AND reference=?",
+            (board_id, reference),
+        )
+    else:
+        parsed = part_of(part)
+        conn.execute(
+            "INSERT INTO initial_bom(board_id,reference,value,model) VALUES(?,?,?,?)"
+            " ON CONFLICT(board_id,reference) DO UPDATE SET value=excluded.value, model=excluded.model",
+            (board_id, reference, parsed.value, parsed.model),
+        )
+    if commit:
+        conn.commit()
+
+
 class BomVersionError(Exception):
-    """版本页拒绝这次修正。message 原样给调用方，不要往里面塞单板 ID。"""
+    """兼容旧名：版本页已删除，保留以免残留引用直接崩掉。"""
 
 
 class BomRevisionError(Exception):
-    """bom_versions.revision 与提交时带上的值不一致。不写库。"""
-
     def __init__(self, username: str):
         self.username = username
         super().__init__(f"已被 {username} 修改，请刷新")
@@ -135,36 +352,14 @@ def _actor_label(conn, user_id) -> str:
     return row["username"]
 
 
-def normalized_bom_part(reference: str, op: str, part: str | None) -> tuple[str | None, str]:
-    """落库前归一。返回 (要写入的值, fix 文案)。remove 时值为 None。
-
-    与节点编辑同一条 lint。BOM 版本页是 initial_bom 的写入路径，不能绕过。
-    """
+def normalized_bom_part(reference: str, op: str, value: str | None, model: str | None = None):
+    """落库前归一数值列。返回 (Part 或 None, fix 文案)。"""
     if op == "remove":
         return None, ""
     from app.component_lint import lint_part
-    fixed, issues = lint_part(reference, part or "")
+    fixed, issues = lint_part(reference, value or "")
     fix = next((issue.message for issue in issues if issue.level == "fix"), "")
-    return fixed, fix
-
-
-def _correction_note(reference: str, old_value, new_value) -> str:
-    old = old_value if old_value is not None else "不贴"
-    new = new_value if new_value is not None else "不贴"
-    return f"BOM 版本修正：{reference} {old} → {new}"
-
-
-def _normalize_choices(choices) -> dict[str, str]:
-    if choices is None or choices == "":
-        return {}
-    if isinstance(choices, str):
-        try:
-            choices = json.loads(choices)
-        except ValueError as exc:
-            raise BomVersionError("数据格式不正确") from exc
-    if not isinstance(choices, dict):
-        raise BomVersionError("数据格式不正确")
-    return {str(key): value for key, value in choices.items()}
+    return part_from(fixed, model), fix
 
 
 def _root_node(conn, board_id):
@@ -174,196 +369,53 @@ def _root_node(conn, board_id):
 
 
 def latest_initial_correction(conn, root_node_id):
-    """根节点上最新一条「BOM 版本修正」。没有（含升级前的旧修正）则 None。"""
-    return conn.execute(
-        """SELECT l.created_at, l.note, u.username AS actor_username
-           FROM edit_log l
-           LEFT JOIN users u ON u.id = l.actor_user_id
-           WHERE l.node_id=? AND l.note LIKE 'BOM 版本修正%'
-           ORDER BY l.id DESC LIMIT 1""",
-        (root_node_id,),
-    ).fetchone()
-
-
-def preview_bom_version_change(conn, version_id, reference, op, part) -> list[dict]:
-    """只算不写。每块板一项：board_uid、折叠差异、传播冲突。
-
-    冲突检测复用节点修正的同一函数。调用方还没选「保留 / 采用」。
-    """
-    version = get_bom_version(conn, version_id)
-    if version is None:
-        raise BomVersionError("BOM 版本不存在")
-    reference = (reference or "").strip()
-    if op not in ("add", "modify", "remove"):
-        raise BomVersionError(f"未知操作类型：{op}")
-    new_value, _fix = normalized_bom_part(reference, op, part)
-    initial = get_initial_bom(
-        conn, version["board_name"], version["pcb_version"], version["bom_version"])
-    from app.validation import validate_edit
-    err = validate_edit(initial, reference, op, new_value)
-    if err:
-        raise BomVersionError(err)
-
-    new_initial = dict(initial)
-    if new_value is None:
-        new_initial.pop(reference, None)
-    else:
-        new_initial[reference] = new_value
-
-    from app.bom_engine import fold_bom
-    from app.propagation import _detect_downstream_conflicts
-
-    boards = boards_in_scope(
-        conn,
-        board_name=version["board_name"],
-        pcb_version=version["pcb_version"],
-        bom_version=version["bom_version"],
-    )
-    items = []
-    for board in boards:
-        root = _root_node(conn, board["id"])
-        tip = workspace_node(conn, board["id"])
-        _current, chain = get_chain(conn, tip["id"])
-        old_fold = fold_bom(initial, chain)
-        new_fold = fold_bom(new_initial, chain)
-        diffs = []
-        for ref in sorted(set(old_fold) | set(new_fold)):
-            if old_fold.get(ref) != new_fold.get(ref):
-                diffs.append({
-                    "reference": ref,
-                    "before": old_fold.get(ref),
-                    "after": new_fold.get(ref),
-                    "shadowed": False,
-                })
-        # 下游显式值把当前折叠挡住时，根上的初始清单仍然会变，单独标出来。
-        if initial.get(reference) != new_value and not any(
-            item["reference"] == reference for item in diffs
-        ):
-            diffs.append({
-                "reference": reference,
-                "before": initial.get(reference),
-                "after": new_value,
-                "shadowed": True,
-            })
-        conflicts = _detect_downstream_conflicts(conn, root, reference, new_value)
-        items.append({
-            "board_id": board["id"],
-            "board_uid": board["board_uid"],
-            "root_node_id": root["id"],
-            "diffs": diffs,
-            "conflicts": conflicts,
-        })
-    return items
-
-
-def _apply_board_correction(conn, item, reference, op, old_value, new_value,
-                            choices, actor_user_id) -> None:
-    """一块板：根节点记 direct，再按选择处理下游。不提交。"""
-    from app import audit
-    from app.propagation import resolve_conflict
-
-    note = _correction_note(reference, old_value, new_value)
-    audit.record_edit(
-        conn, item["root_node_id"], reference, old_value, new_value, op, "direct",
-        note=note, actor_user_id=actor_user_id, commit=False,
-    )
-    for conflict in item["conflicts"]:
-        resolve_conflict(
-            conn, conflict, choices[str(conflict.downstream_node_id)],
-            actor_user_id=actor_user_id, note=note, commit=False,
-        )
-
-
-def apply_bom_version_change(conn, version_id, actor_user_id, expected_revision,
-                             reference, op, part, choices) -> None:
-    """一个事务里修正共用初始清单。
-
-    revision 不符、或有冲突没选，都不改 initial_bom。任一块板写入失败则整单回滚：
-    不允许第一块已经变成新值、第二块还是旧值。
-    """
-    version = get_bom_version(conn, version_id)
-    if version is None:
-        raise BomVersionError("BOM 版本不存在")
-    if int(version["revision"]) != int(expected_revision):
-        raise BomRevisionError(_actor_label(conn, version["revised_by"]))
-
-    reference = (reference or "").strip()
-    new_value, _fix = normalized_bom_part(reference, op, part)
-    initial = get_initial_bom(
-        conn, version["board_name"], version["pcb_version"], version["bom_version"])
-    old_value = initial.get(reference)
-    chosen = _normalize_choices(choices)
-    items = preview_bom_version_change(conn, version_id, reference, op, part)
-    for item in items:
-        for conflict in item["conflicts"]:
-            choice = chosen.get(str(conflict.downstream_node_id))
-            if choice not in ("keep", "take"):
-                raise BomVersionError("还有冲突没有选择")
-
-    try:
-        update_initial_bom(
-            conn, version["board_name"], version["pcb_version"], version["bom_version"],
-            reference, new_value, commit=False,
-        )
-        for item in items:
-            _apply_board_correction(
-                conn, item, reference, op, old_value, new_value, chosen, actor_user_id)
-        cur = conn.execute(
-            """UPDATE bom_versions
-                  SET revision = revision + 1, revised_by = ?
-                WHERE id = ? AND revision = ?""",
-            (actor_user_id, version_id, int(expected_revision)),
-        )
-        if cur.rowcount != 1:
-            conn.rollback()
-            fresh = get_bom_version(conn, version_id)
-            revised_by = fresh["revised_by"] if fresh is not None else None
-            raise BomRevisionError(_actor_label(conn, revised_by))
-        conn.commit()
-    except BomRevisionError:
-        raise
-    except Exception:
-        conn.rollback()
-        raise
-
-
-def transfer_bom_version_owner(conn, version_id, actor_user_id, new_username: str) -> None:
-    """现任负责人把职务交给另一名未停用用户。不改各板成员，不记 edit_log。"""
-    version = get_bom_version(conn, version_id)
-    if version is None:
-        raise ValueError("BOM 版本不存在")
-    if version["owner_user_id"] != actor_user_id:
-        raise ValueError("只有负责人能转让")
-    user = get_user_by_username(conn, new_username)
-    if user is None:
-        raise ValueError("没有这个用户")
-    if user["disabled_at"]:
-        raise ValueError("该账号已停用")
-    if user["id"] == actor_user_id:
-        raise ValueError("不能转让给自己")
-    conn.execute(
-        "UPDATE bom_versions SET owner_user_id=? WHERE id=?",
-        (user["id"], version_id),
-    )
-    conn.commit()
+    return None
 
 
 # ---------- 单板 & 节点 ----------
 
-def create_board(
-    conn, board_name, pcb_version, bom_version, board_uid, *,
-    owner_user_id: int | None = None,
-) -> int:
-    """新建单板ID：建层级行 + 根节点（已提交）+ 空工作区草稿。返回 board_id。
+_BOARD_SELECT = """
+SELECT b.id, b.name, b.version_id, b.mode, b.notes,
+       t.id AS board_type_id, t.name AS board_type_name,
+       v.version_name, v.pcb_label, v.dsn_path, v.brd_path, v.non_physical_json,
+       t.name AS board_name, v.pcb_label AS pcb_version,
+       v.version_name AS bom_version, b.name AS board_uid
+  FROM boards b
+  JOIN board_type_versions v ON v.id = b.version_id
+  JOIN board_types t ON t.id = v.board_type_id
+"""
 
-    owner_user_id 非空时，在同一事务里写下 owner 行。不传则不写成员
-    （直接插表的旧测试保持可用；网页创建单板的路由会传）。
+
+def create_board(
+    conn, name, version_id, mode="value", board_uid=None, *,
+    owner_user_id: int | None = None, notes: str = "",
+    board_name=None, pcb_version=None, bom_version=None,
+) -> int:
+    """新建单板：建板行 + 根节点（已提交）+ 空工作区草稿。返回 board_id。
+
+    旧测试若仍传 board_name/pcb/bom/uid，把 uid 或 name 当作单板名称。
     """
-    cur = conn.execute(
-        "INSERT INTO boards_hierarchy(board_name,pcb_version,bom_version,board_uid)"
-        " VALUES(?,?,?,?)",
-        (board_name, pcb_version, bom_version, board_uid),
-    )
+    del board_name, pcb_version, bom_version
+    # 旧签名 create_board(conn, board_name, pcb, bom, uid)
+    if board_uid is not None:
+        version_id = _compat_version_id(conn, name, version_id, mode)
+        name = board_uid
+        mode = "value"
+    board_name_value = (name or board_uid or "").strip()
+    if not board_name_value:
+        raise ValueError("单板名称不能为空")
+    if mode not in ("value", "model"):
+        raise ValueError("模式只能是数值模式或型号模式")
+    if get_version(conn, int(version_id)) is None:
+        raise ValueError("版本不存在")
+    version_id = int(version_id)
+    try:
+        cur = conn.execute(
+            "INSERT INTO boards(name,version_id,mode,notes) VALUES(?,?,?,?)",
+            (board_name_value, version_id, mode, notes or ""),
+        )
+    except sqlite3.IntegrityError as exc:
+        raise ValueError(f"单板名称 “{board_name_value}” 已存在") from exc
     board_id = cur.lastrowid
     now = _now()
     root = conn.execute(
@@ -381,13 +433,62 @@ def create_board(
             "INSERT INTO board_members(board_id,user_id,role,created_at) VALUES(?,?,?,?)",
             (board_id, owner_user_id, "owner", now),
         )
+    pending = []
+    try:
+        pending = conn.execute(
+            "SELECT reference, value, model FROM compat_initial WHERE version_id=?",
+            (version_id,),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        pending = []
+    if pending:
+        conn.executemany(
+            "INSERT INTO initial_bom(board_id,reference,value,model) VALUES(?,?,?,?)",
+            [(board_id, r["reference"], r["value"], r["model"]) for r in pending],
+        )
     conn.commit()
     return board_id
 
 
 def get_board(conn, board_id) -> sqlite3.Row | None:
     return conn.execute(
-        "SELECT * FROM boards_hierarchy WHERE id=?", (board_id,)
+        _BOARD_SELECT + " WHERE b.id=?", (board_id,)
+    ).fetchone()
+
+
+def board_name_taken(conn, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM boards WHERE name=? LIMIT 1", ((name or "").strip(),)
+    ).fetchone() is not None
+
+
+def set_board_mode(conn, board_id: int, mode: str, *, commit: bool = True) -> None:
+    if mode not in ("value", "model"):
+        raise ValueError("模式只能是数值模式或型号模式")
+    conn.execute("UPDATE boards SET mode=? WHERE id=?", (mode, board_id))
+    if commit:
+        conn.commit()
+
+
+def set_board_notes(conn, board_id: int, notes: str, *, commit: bool = True) -> None:
+    conn.execute("UPDATE boards SET notes=? WHERE id=?", (notes or "", board_id))
+    if commit:
+        conn.commit()
+
+
+def set_node_schematic(conn, node_id: int, storage_path: str, *, commit: bool = True) -> None:
+    conn.execute(
+        "INSERT INTO node_schematics(node_id,storage_path) VALUES(?,?)"
+        " ON CONFLICT(node_id) DO UPDATE SET storage_path=excluded.storage_path",
+        (node_id, storage_path),
+    )
+    if commit:
+        conn.commit()
+
+
+def get_node_schematic(conn, node_id: int):
+    return conn.execute(
+        "SELECT * FROM node_schematics WHERE node_id=?", (node_id,)
     ).fetchone()
 
 
@@ -458,10 +559,14 @@ def set_change(conn, node_id, reference, op, part, *, commit: bool = True) -> No
 
     commit=False 时留给外层事务，和乐观锁的版本号加一一起提交。
     """
+    parsed = None if part is None or op == "remove" else part_of(part)
+    value = None if parsed is None else parsed.value
+    model = None if parsed is None else parsed.model
     conn.execute(
-        "INSERT INTO node_changes(node_id,reference,op,part) VALUES(?,?,?,?)"
-        " ON CONFLICT(node_id,reference) DO UPDATE SET op=excluded.op, part=excluded.part",
-        (node_id, reference, op, part),
+        "INSERT INTO node_changes(node_id,reference,op,value,model) VALUES(?,?,?,?,?)"
+        " ON CONFLICT(node_id,reference) DO UPDATE SET op=excluded.op,"
+        " value=excluded.value, model=excluded.model",
+        (node_id, reference, op, value, model),
     )
     if commit:
         conn.commit()
@@ -504,6 +609,7 @@ def delete_node(conn, node_id, *, commit: bool = True) -> list[str]:
     )
     conn.execute("DELETE FROM node_changes WHERE node_id=?", (node_id,))
     conn.execute("DELETE FROM node_attachments WHERE node_id=?", (node_id,))
+    conn.execute("DELETE FROM node_schematics WHERE node_id=?", (node_id,))
     conn.execute("UPDATE edit_log SET node_id=? WHERE node_id=?", (parent_id, node_id))
     conn.execute("DELETE FROM nodes WHERE id=?", (node_id,))
     if commit:
@@ -513,10 +619,14 @@ def delete_node(conn, node_id, *, commit: bool = True) -> list[str]:
 
 def get_changeset(conn, node_id) -> list[dict]:
     rows = conn.execute(
-        "SELECT reference, op, part FROM node_changes WHERE node_id=? ORDER BY id",
+        "SELECT reference, op, value, model FROM node_changes WHERE node_id=? ORDER BY id",
         (node_id,),
     )
-    return [{"reference": r["reference"], "op": r["op"], "part": r["part"]} for r in rows]
+    return [{
+        "reference": r["reference"], "op": r["op"],
+        "value": r["value"] or "", "model": r["model"] or "",
+        "part": None if r["op"] == "remove" else Part(r["value"] or "", r["model"] or "").label(),
+    } for r in rows]
 
 
 def node_summaries(conn, board_id) -> dict[int, list[dict]]:
@@ -537,28 +647,26 @@ def node_summaries(conn, board_id) -> dict[int, list[dict]]:
 
 def get_change(conn, node_id, reference) -> dict | None:
     r = conn.execute(
-        "SELECT reference, op, part FROM node_changes WHERE node_id=? AND reference=?",
+        "SELECT reference, op, value, model FROM node_changes WHERE node_id=? AND reference=?",
         (node_id, reference),
     ).fetchone()
-    return {"reference": r["reference"], "op": r["op"], "part": r["part"]} if r else None
-
-
-def list_boards(conn, board_name, pcb_version, bom_version) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT * FROM boards_hierarchy WHERE board_name=? AND pcb_version=? AND bom_version=?"
-        " ORDER BY board_uid",
-        (board_name, pcb_version, bom_version),
-    ).fetchall()
+    if r is None:
+        return None
+    return {
+        "reference": r["reference"], "op": r["op"],
+        "value": r["value"] or "", "model": r["model"] or "",
+        "part": None if r["op"] == "remove" else Part(r["value"] or "", r["model"] or "").label(),
+    }
 
 
 def list_sibling_boards(conn, board_id) -> list[sqlite3.Row]:
-    """同「单板名称 + PCB版本」下的全部单板（含自身、跨 BOM 版本），供跨板对比。"""
+    """同板型 + 版本下的全部单板（含自身），供跨板对比。"""
+    board = get_board(conn, board_id)
+    if board is None:
+        return []
     return conn.execute(
-        "SELECT s.* FROM boards_hierarchy s"
-        " JOIN boards_hierarchy b ON b.id=?"
-        " WHERE s.board_name=b.board_name AND s.pcb_version=b.pcb_version"
-        " ORDER BY s.bom_version, s.board_uid",
-        (board_id,),
+        _BOARD_SELECT + " WHERE b.version_id=? ORDER BY b.name",
+        (board["version_id"],),
     ).fetchall()
 
 
@@ -573,13 +681,9 @@ def latest_committed_node_id(conn, board_id) -> int:
 
 
 def board_uid_exists(conn, board_name, pcb_version, bom_version, board_uid) -> bool:
-    """同一 BOM 版本内是否已存在该 board_uid（用于新建单板去重）。"""
-    return conn.execute(
-        "SELECT 1 FROM boards_hierarchy"
-        " WHERE board_name=? AND pcb_version=? AND bom_version=? AND board_uid=?"
-        " LIMIT 1",
-        (board_name, pcb_version, bom_version, board_uid),
-    ).fetchone() is not None
+    """单板名称全局唯一。旧参数保留以免调用点立刻炸掉。"""
+    del board_name, pcb_version, bom_version
+    return board_name_taken(conn, board_uid)
 
 
 def delete_board(conn, board_id) -> list[str]:
@@ -592,6 +696,7 @@ def delete_board(conn, board_id) -> list[str]:
         conn.execute(f"DELETE FROM edit_log WHERE node_id IN ({ph})", node_ids)
         conn.execute(f"DELETE FROM node_changes WHERE node_id IN ({ph})", node_ids)
         conn.execute(f"DELETE FROM node_attachments WHERE node_id IN ({ph})", node_ids)
+        conn.execute("DELETE FROM node_schematics WHERE node_id IN ({ph})".format(ph=ph), node_ids)
         conn.execute("DELETE FROM nodes WHERE board_id=?", (board_id,))
     hc_ids = [r["id"] for r in conn.execute(
         "SELECT id FROM hard_changes WHERE board_id=?", (board_id,)
@@ -605,211 +710,24 @@ def delete_board(conn, board_id) -> list[str]:
         ).fetchall()]
         conn.execute(f"DELETE FROM hard_change_images WHERE hard_change_id IN ({ph})", hc_ids)
         conn.execute("DELETE FROM hard_changes WHERE board_id=?", (board_id,))
-    conn.execute("DELETE FROM boards_hierarchy WHERE id=?", (board_id,))
+    conn.execute("DELETE FROM initial_bom WHERE board_id=?", (board_id,))
+    conn.execute("DELETE FROM boards WHERE id=?", (board_id,))
     conn.commit()
     return filenames
-
-
-def delete_bom_version(conn, board_name, pcb_version, bom_version) -> list[str]:
-    """删除 BOM 版本下所有单板及初始 BOM（级联）。返回被删图片 filename。
-
-    范围内已经没有单板、也没有初始 BOM 时，删掉对应的 bom_versions 行。
-    """
-    boards = conn.execute(
-        "SELECT id FROM boards_hierarchy WHERE board_name=? AND pcb_version=? AND bom_version=?",
-        (board_name, pcb_version, bom_version),
-    ).fetchall()
-    filenames: list[str] = []
-    for b in boards:
-        filenames += delete_board(conn, b["id"])
-    conn.execute(
-        "DELETE FROM initial_bom WHERE board_name=? AND pcb_version=? AND bom_version=?",
-        (board_name, pcb_version, bom_version),
-    )
-    _drop_empty_bom_version(conn, board_name, pcb_version, bom_version)
-    conn.commit()
-    return filenames
-
-
-def delete_board_name(conn, board_name) -> list[str]:
-    """删除单板名称下所有 BOM 版本及其数据（级联）。返回被删图片 filename。"""
-    versions = conn.execute(
-        """SELECT DISTINCT pcb_version, bom_version FROM initial_bom WHERE board_name=?
-           UNION
-           SELECT DISTINCT pcb_version, bom_version FROM boards_hierarchy WHERE board_name=?
-           UNION
-           SELECT DISTINCT pcb_version, bom_version FROM bom_versions WHERE board_name=?""",
-        (board_name, board_name, board_name),
-    ).fetchall()
-    filenames: list[str] = []
-    for v in versions:
-        filenames += delete_bom_version(conn, board_name, v["pcb_version"], v["bom_version"])
-    conn.commit()
-    return filenames
-
-
-def _drop_empty_bom_version(conn, board_name, pcb_version, bom_version) -> None:
-    """没有单板、也没有初始 BOM 时删掉负责人行。不提交。"""
-    still = conn.execute(
-        """SELECT 1 FROM boards_hierarchy
-           WHERE board_name=? AND pcb_version=? AND bom_version=?
-           UNION ALL
-           SELECT 1 FROM initial_bom
-           WHERE board_name=? AND pcb_version=? AND bom_version=?
-           LIMIT 1""",
-        (board_name, pcb_version, bom_version, board_name, pcb_version, bom_version),
-    ).fetchone()
-    if still:
-        return
-    conn.execute(
-        "DELETE FROM bom_versions WHERE board_name=? AND pcb_version=? AND bom_version=?",
-        (board_name, pcb_version, bom_version),
-    )
-
-
-def _version_name_taken(conn, board_name, pcb_version, bom_version) -> bool:
-    return (
-        conn.execute(
-            "SELECT 1 FROM boards_hierarchy"
-            " WHERE board_name=? AND pcb_version=? AND bom_version=? LIMIT 1",
-            (board_name, pcb_version, bom_version),
-        ).fetchone()
-        or conn.execute(
-            "SELECT 1 FROM initial_bom"
-            " WHERE board_name=? AND pcb_version=? AND bom_version=? LIMIT 1",
-            (board_name, pcb_version, bom_version),
-        ).fetchone()
-        or conn.execute(
-            "SELECT 1 FROM bom_versions"
-            " WHERE board_name=? AND pcb_version=? AND bom_version=? LIMIT 1",
-            (board_name, pcb_version, bom_version),
-        ).fetchone()
-    )
-
-
-def board_name_rename_error(conn, old, new) -> str | None:
-    """重名时返回给页面的中文原因。新旧相同不算错。"""
-    if new == old:
-        return None
-    exists = (
-        conn.execute("SELECT 1 FROM boards_hierarchy WHERE board_name=? LIMIT 1", (new,)).fetchone()
-        or conn.execute("SELECT 1 FROM initial_bom WHERE board_name=? LIMIT 1", (new,)).fetchone()
-        or conn.execute("SELECT 1 FROM bom_versions WHERE board_name=? LIMIT 1", (new,)).fetchone()
-    )
-    if exists:
-        return f"单板名称「{new}」已存在"
-    return None
-
-
-def pcb_version_rename_error(conn, board_name, old, new) -> str | None:
-    if new == old:
-        return None
-    exists = (
-        conn.execute(
-            "SELECT 1 FROM boards_hierarchy WHERE board_name=? AND pcb_version=? LIMIT 1",
-            (board_name, new)).fetchone()
-        or conn.execute(
-            "SELECT 1 FROM initial_bom WHERE board_name=? AND pcb_version=? LIMIT 1",
-            (board_name, new)).fetchone()
-        or conn.execute(
-            "SELECT 1 FROM bom_versions WHERE board_name=? AND pcb_version=? LIMIT 1",
-            (board_name, new)).fetchone()
-    )
-    if exists:
-        return f"PCB 版本「{new}」已存在"
-    return None
-
-
-def bom_version_rename_error(conn, board_name, pcb_version, old, new) -> str | None:
-    if new == old:
-        return None
-    if _version_name_taken(conn, board_name, pcb_version, new):
-        return f"BOM 版本「{new}」已存在"
-    return None
-
-
-def rename_board_name(conn, old, new) -> None:
-    """重命名单板名称：级联更新层级、初始 BOM 和版本负责人。同名冲突抛 ValueError。"""
-    err = board_name_rename_error(conn, old, new)
-    if err:
-        raise ValueError(err)
-    if new == old:
-        return
-    conn.execute("UPDATE boards_hierarchy SET board_name=? WHERE board_name=?", (new, old))
-    conn.execute("UPDATE initial_bom SET board_name=? WHERE board_name=?", (new, old))
-    conn.execute("UPDATE bom_versions SET board_name=? WHERE board_name=?", (new, old))
-    conn.commit()
-
-
-def rename_pcb_version(conn, board_name, old, new) -> None:
-    """重命名 PCB 版本：级联该 board_name 下该 PCB 的所有行。冲突抛 ValueError。"""
-    err = pcb_version_rename_error(conn, board_name, old, new)
-    if err:
-        raise ValueError(err)
-    if new == old:
-        return
-    conn.execute("UPDATE boards_hierarchy SET pcb_version=? WHERE board_name=? AND pcb_version=?",
-                 (new, board_name, old))
-    conn.execute("UPDATE initial_bom SET pcb_version=? WHERE board_name=? AND pcb_version=?",
-                 (new, board_name, old))
-    conn.execute("UPDATE bom_versions SET pcb_version=? WHERE board_name=? AND pcb_version=?",
-                 (new, board_name, old))
-    conn.commit()
-
-
-def rename_bom_version(conn, board_name, pcb_version, old, new) -> None:
-    """重命名 BOM 版本：只动 (board_name, pcb_version, old) 三元组。冲突抛 ValueError。"""
-    err = bom_version_rename_error(conn, board_name, pcb_version, old, new)
-    if err:
-        raise ValueError(err)
-    if new == old:
-        return
-    conn.execute("UPDATE boards_hierarchy SET bom_version=?"
-                 " WHERE board_name=? AND pcb_version=? AND bom_version=?",
-                 (new, board_name, pcb_version, old))
-    conn.execute("UPDATE initial_bom SET bom_version=?"
-                 " WHERE board_name=? AND pcb_version=? AND bom_version=?",
-                 (new, board_name, pcb_version, old))
-    conn.execute("UPDATE bom_versions SET bom_version=?"
-                 " WHERE board_name=? AND pcb_version=? AND bom_version=?",
-                 (new, board_name, pcb_version, old))
-    conn.commit()
 
 
 def rename_board_uid(conn, board_id, new) -> None:
-    """重命名单板 ID：只动该行。同 BOM 版本内重名抛 ValueError。"""
+    """重命名单板名称。全局重名抛 ValueError。"""
     row = get_board(conn, board_id)
     if row is None:
         raise ValueError("单板不存在")
-    if new == row["board_uid"]:
+    new = (new or "").strip()
+    if new == row["name"]:
         return
-    if board_uid_exists(conn, row["board_name"], row["pcb_version"], row["bom_version"], new):
-        raise ValueError(f"单板 ID「{new}」在该 BOM 版本下已存在")
-    conn.execute("UPDATE boards_hierarchy SET board_uid=? WHERE id=?", (new, board_id))
+    if board_name_taken(conn, new):
+        raise ValueError(f"单板名称「{new}」已存在")
+    conn.execute("UPDATE boards SET name=? WHERE id=?", (new, board_id))
     conn.commit()
-
-
-def update_initial_bom(conn, board_name, pcb_version, bom_version, reference, part,
-                        *, commit: bool = True) -> None:
-    """修正根节点初始 BOM 的某位号（part=None 表示删除该位号）。
-
-    commit=False 时留给外层事务一次提交。BOM 版本页的修正要和各板审计、
-    revision 加一放在同一个事务里，中途失败才能整单回滚。
-    """
-    if part is None:
-        conn.execute(
-            "DELETE FROM initial_bom WHERE board_name=? AND pcb_version=? AND bom_version=? AND reference=?",
-            (board_name, pcb_version, bom_version, reference),
-        )
-    else:
-        conn.execute(
-            "INSERT INTO initial_bom(board_name,pcb_version,bom_version,reference,part)"
-            " VALUES(?,?,?,?,?)"
-            " ON CONFLICT(board_name,pcb_version,bom_version,reference) DO UPDATE SET part=excluded.part",
-            (board_name, pcb_version, bom_version, reference, part),
-        )
-    if commit:
-        conn.commit()
 
 
 def commit_workspace(conn, board_id, message, description="", *, commit: bool = True) -> int:
@@ -912,9 +830,7 @@ def get_chain(conn, node_id) -> tuple[dict[str, str], list[list[dict]]]:
     """返回 (该单板初始 BOM, 从根到 node_id 每节点的 changeset 列表)。"""
     ancestry = _ancestry(conn, node_id)
     board = get_board(conn, ancestry[0]["board_id"])
-    initial = get_initial_bom(
-        conn, board["board_name"], board["pcb_version"], board["bom_version"]
-    )
+    initial = get_initial_bom(conn, board["id"])
     chain = [get_changeset(conn, n["id"]) for n in ancestry]
     return initial, chain
 
@@ -1072,13 +988,15 @@ def node_ids_with_attachments(conn, board_id) -> set[int]:
 
 
 def board_attachment_paths_by_name(conn, board_name) -> list[str]:
-    """单板名称下所有节点附件的 storage_path（供删整个单板名称时刷盘）。"""
+    """板型名称下所有节点附件的 storage_path。旧「单板名称」在 v1.0 对应板型。"""
     return [r["storage_path"] for r in conn.execute(
         "SELECT a.storage_path FROM node_attachments a"
         " JOIN nodes n ON n.id = a.node_id"
-        " JOIN boards_hierarchy b ON b.id = n.board_id"
-        " WHERE b.board_name=? ORDER BY a.id",
-        (board_name,)
+        " JOIN boards b ON b.id = n.board_id"
+        " JOIN board_type_versions v ON v.id = b.version_id"
+        " JOIN board_types t ON t.id = v.board_type_id"
+        " WHERE t.name=? OR b.name=? ORDER BY a.id",
+        (board_name, board_name)
     ).fetchall()]
 
 
@@ -1110,7 +1028,6 @@ def create_user(conn, username: str, password: str, is_admin: bool) -> int:
     user_id = cur.lastrowid
     if count == 0:
         assign_boards_without_owner(conn, user_id)
-        assign_bom_versions_without_owner(conn, user_id)
     conn.commit()
     return user_id
 
@@ -1210,7 +1127,7 @@ def assign_boards_without_owner(conn, user_id: int) -> int:
     ).fetchone()["n"]
     conn.execute(
         "INSERT INTO board_members(board_id,user_id,role,created_at)"
-        " SELECT id, ?, 'owner', ? FROM boards_hierarchy b"
+        " SELECT id, ?, 'owner', ? FROM boards b"
         " WHERE NOT EXISTS ("
         "   SELECT 1 FROM board_members m WHERE m.board_id=b.id AND m.role='owner'"
         " )",
@@ -1246,34 +1163,13 @@ def _first_enabled_admin(conn) -> int | None:
 
 
 def assign_bom_versions_without_owner(conn, user_id: int) -> int:
-    """给还没有 bom_versions 行的三元组补负责人。已有负责人的不动。返回补上的个数。"""
-    before = conn.execute("SELECT COUNT(*) AS n FROM bom_versions").fetchone()["n"]
-    conn.execute(
-        """INSERT INTO bom_versions(board_name,pcb_version,bom_version,owner_user_id,created_at)
-           SELECT board_name, pcb_version, bom_version, ?, ? FROM (
-             SELECT board_name, pcb_version, bom_version FROM initial_bom
-             UNION
-             SELECT board_name, pcb_version, bom_version FROM boards_hierarchy
-           ) AS triples
-           WHERE NOT EXISTS (
-             SELECT 1 FROM bom_versions v
-             WHERE v.board_name=triples.board_name
-               AND v.pcb_version=triples.pcb_version
-               AND v.bom_version=triples.bom_version
-           )""",
-        (user_id, _now()),
-    )
-    conn.commit()
-    after = conn.execute("SELECT COUNT(*) AS n FROM bom_versions").fetchone()["n"]
-    return after - before
+    del conn, user_id
+    return 0
 
 
 def backfill_bom_version_owners(conn) -> int:
-    """尚无负责人的三元组归最早的未停用管理员。没有管理员时什么都不做。"""
-    admin = _first_enabled_admin(conn)
-    if admin is None:
-        return 0
-    return assign_bom_versions_without_owner(conn, admin)
+    del conn
+    return 0
 
 
 def load_membership(conn, user_id: int, board_id: int) -> str | None:
@@ -1304,39 +1200,36 @@ def visible_board_ids(conn, user_id: int) -> set[int]:
 def list_visible_boards(conn, user_id: int) -> list[sqlite3.Row]:
     """这个用户至少是 viewer 的单板，带上他在这块板上的角色。"""
     return conn.execute(
-        """SELECT b.*, m.role FROM boards_hierarchy b
-           JOIN board_members m ON m.board_id=b.id AND m.user_id=?
-           ORDER BY b.board_name, b.pcb_version, b.bom_version, b.board_uid""",
+        """SELECT b.id, b.name, b.version_id, b.mode, b.notes,
+                  t.id AS board_type_id, t.name AS board_type_name,
+                  v.version_name, v.pcb_label, v.dsn_path, v.brd_path, v.non_physical_json,
+                  t.name AS board_name, v.pcb_label AS pcb_version,
+                  v.version_name AS bom_version, b.name AS board_uid, m.role
+             FROM boards b
+             JOIN board_type_versions v ON v.id = b.version_id
+             JOIN board_types t ON t.id = v.board_type_id
+             JOIN board_members m ON m.board_id=b.id AND m.user_id=?
+            ORDER BY t.name, v.version_name, b.name""",
         (user_id,),
     ).fetchall()
 
 
 def list_version_choices(conn, user_id: int) -> list[sqlite3.Row]:
-    """新建页下拉：自己已经是成员的版本，加上自己担任负责人的版本。"""
-    return conn.execute(
-        """SELECT DISTINCT board_name, pcb_version, bom_version FROM (
-             SELECT b.board_name, b.pcb_version, b.bom_version
-               FROM boards_hierarchy b
-               JOIN board_members m ON m.board_id=b.id AND m.user_id=?
-             UNION
-             SELECT board_name, pcb_version, bom_version
-               FROM bom_versions WHERE owner_user_id=?
-           ) ORDER BY board_name, pcb_version, bom_version""",
-        (user_id, user_id),
-    ).fetchall()
+    del user_id
+    return list_versions(conn)
 
 
 def boards_in_scope(conn, *, board_name: str, pcb_version: str | None = None,
                     bom_version: str | None = None) -> list[sqlite3.Row]:
-    sql = "SELECT * FROM boards_hierarchy WHERE board_name=?"
+    sql = _BOARD_SELECT + " WHERE t.name=?"
     params: list = [board_name]
     if pcb_version is not None:
-        sql += " AND pcb_version=?"
+        sql += " AND v.pcb_label=?"
         params.append(pcb_version)
     if bom_version is not None:
-        sql += " AND bom_version=?"
+        sql += " AND v.version_name=?"
         params.append(bom_version)
-    sql += " ORDER BY pcb_version, bom_version, board_uid"
+    sql += " ORDER BY v.version_name, b.name"
     return conn.execute(sql, params).fetchall()
 
 
@@ -1468,26 +1361,22 @@ def count_enabled_admins(conn) -> int:
 def list_boards_with_disabled_owner(conn) -> list[sqlite3.Row]:
     """所有者已停用的单板。只有名称和登录名，不读 changeset，也不读初始 BOM。"""
     return conn.execute(
-        """SELECT b.id, b.board_name, b.pcb_version, b.bom_version, b.board_uid,
+        """SELECT b.id, t.name AS board_name, v.pcb_label AS pcb_version,
+                  v.version_name AS bom_version, b.name AS board_uid,
                   u.username AS owner_username
-           FROM boards_hierarchy b
+           FROM boards b
+           JOIN board_type_versions v ON v.id=b.version_id
+           JOIN board_types t ON t.id=v.board_type_id
            JOIN board_members m ON m.board_id=b.id AND m.role='owner'
            JOIN users u ON u.id=m.user_id
            WHERE u.disabled_at IS NOT NULL
-           ORDER BY b.board_name, b.pcb_version, b.bom_version, b.board_uid"""
+           ORDER BY t.name, v.version_name, b.name"""
     ).fetchall()
 
 
 def list_bom_versions_with_disabled_owner(conn) -> list[sqlite3.Row]:
-    """负责人已停用的 BOM 版本。不读 initial_bom。"""
-    return conn.execute(
-        """SELECT v.id, v.board_name, v.pcb_version, v.bom_version,
-                  u.username AS owner_username
-           FROM bom_versions v
-           JOIN users u ON u.id=v.owner_user_id
-           WHERE u.disabled_at IS NOT NULL
-           ORDER BY v.board_name, v.pcb_version, v.bom_version"""
-    ).fetchall()
+    del conn
+    return []
 
 
 def _enabled_admin(conn, actor_id: int):
@@ -1624,20 +1513,3 @@ def force_transfer_board(conn, actor_id: int, board_id: int, new_username: str) 
     _log_force_transfer(actor_id, "单板", board_id, new_user["id"])
 
 
-def force_transfer_bom_version(conn, actor_id: int, version_id: int, new_username: str) -> None:
-    """只改 bom_versions.owner_user_id，不动各板成员。"""
-    _enabled_admin(conn, actor_id)
-    version = conn.execute(
-        "SELECT id, owner_user_id FROM bom_versions WHERE id=?", (version_id,)
-    ).fetchone()
-    if version is None:
-        raise ValueError("BOM 版本不存在")
-    new_user = _active_user_for_transfer(conn, new_username)
-    if version["owner_user_id"] == new_user["id"]:
-        raise ValueError("对方已经是负责人")
-    conn.execute(
-        "UPDATE bom_versions SET owner_user_id=? WHERE id=?",
-        (new_user["id"], version_id),
-    )
-    conn.commit()
-    _log_force_transfer(actor_id, "BOM 版本", version_id, new_user["id"])

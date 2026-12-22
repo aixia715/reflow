@@ -3,24 +3,48 @@
 {% block crumbs %}<a href="/">首页</a> / 新建单板{% endblock %}
 {% block content %}
 <div class="page-head"><h1>新建单板</h1></div>
-<p class="muted">选已有项直接复用；输入新值则隐式创建对应层级。BOM 版本是新的时才需要上传 CSV。</p>
+<p class="muted">先在 <a href="/admin/library">板型库</a> 准备板型和版本，再在这里选择并上传这块板自己的初始 BOM。</p>
+{% if not versions %}
+<div class="empty"><p>还没有可用版本。请先到 <a href="/admin/library">板型库</a> 创建板型并上传原理图。</p></div>
+{% else %}
 <form class="panel form-stack" method="post" action="/board/new" enctype="multipart/form-data"
       hx-post="/board/new/preview" hx-target="#preview" hx-trigger="change"
       hx-encoding="multipart/form-data">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>板型
+    <select class="input" name="type_id" required>
+      <option value="">请选择</option>
+      {% for t in types %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+    </select></label>
+  <label>版本
+    <select class="input" name="version_id" required>
+      <option value="">请选择</option>
+      {% for v in versions %}
+      <option value="{{ v.id }}">{{ v.board_type_name }} {{ v.version_name }}{% if v.pcb_label %} · {{ v.pcb_label }}{% endif %}</option>
+      {% endfor %}
+    </select></label>
   <label>单板名称
-    <input class="input" name="board_name" list="names" required autocomplete="off"></label>
-  <datalist id="names">{% for n in names %}<option value="{{ n }}">{% endfor %}</datalist>
-  <label>PCB 版本
-    <input class="input" name="pcb_version" list="pcbs" required autocomplete="off"></label>
-  <datalist id="pcbs">{% for p in pcbs %}<option value="{{ p }}">{% endfor %}</datalist>
-  <label>BOM 版本
-    <input class="input" name="bom_version" list="boms" required autocomplete="off"></label>
-  <datalist id="boms">{% for b in boms %}<option value="{{ b }}">{% endfor %}</datalist>
-  <label>初始 BOM CSV（仅新 BOM 版本需要）
-    <input name="file" type="file" accept=".csv"></label>
-  <label>单板 ID
-    <input class="input" name="board_uid" required></label>
-  <div id="preview"><div class="muted">填写上面三项后自动检查</div></div>
+    <input class="input" name="board_name" required autocomplete="off"></label>
+  <label>单板负责人
+    <select class="input" name="owner_user_id" required>
+      {% for u in users %}
+      <option value="{{ u.id }}" {% if u.id == current_user_id %}selected{% endif %}>{{ u.username }}</option>
+      {% endfor %}
+    </select></label>
+  <label>模式
+    <select class="input" name="mode">
+      <option value="value">数值模式</option>
+      <option value="model">型号模式</option>
+    </select></label>
+  <label>初始 BOM 来源
+    <select class="input" name="source">
+      <option value="csv">CSV</option>
+      <option value="dsn">DSN</option>
+    </select></label>
+  <label>初始 BOM 文件
+    <input name="file" type="file" accept=".csv,.dsn,.DSN" required></label>
+  <div id="preview"><div class="muted">选择版本并上传文件后自动检查</div></div>
+  <button class="btn btn-primary">创建单板</button>
 </form>
+{% endif %}
 {% endblock %}
