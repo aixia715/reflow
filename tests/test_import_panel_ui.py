@@ -170,7 +170,7 @@ def test_unreadable_file_message_also_offers_cancel(client):
     """文件被拒时最需要这个按钮：改好同名文件再选一次不触发 change 事件。"""
     board_id = _setup_board(client)
     ws = _workspace_id(board_id)
-    r = _preview(client, board_id, ws, "Reference,Part\nR1,电阻\n".encode("gbk"))
+    r = _preview(client, board_id, ws, "位号,数值\nR1,电阻\n".encode("gbk"))
     assert "UTF-8" in r.text
     assert "取消全部" in r.text
 

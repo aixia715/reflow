@@ -3,15 +3,15 @@ from app.csv_import import parse_bom_csv, parse_change_csv
 
 
 def test_empty_bom_only_header():
-    assert bom_to_csv({}) == "Reference,Part\r\n"
+    assert bom_to_csv({}) == "位号,数值,型号\r\n"
 
 
 def test_header_and_rows():
     csv_text = bom_to_csv({"R1": "10k", "C1": "100nF"})
     lines = csv_text.splitlines()
-    assert lines[0] == "Reference,Part"
-    assert "R1,10k" in lines
-    assert "C1,100nF" in lines
+    assert lines[0] == "位号,数值,型号"
+    assert "R1,10k," in lines
+    assert "C1,100nF," in lines
 
 
 def test_natural_sort_order():
@@ -61,7 +61,7 @@ def test_natural_sort_key_mixed():
 
 def test_changes_empty_only_header():
     # 表头与 csv_import.change_csv_template() 一致，可被反向导入为「无条目」
-    assert changes_to_csv([]) == "Reference,Part,OP\r\n"
+    assert changes_to_csv([]) == "位号,数值,型号,操作\r\n"
 
 
 def test_changes_three_ops():
@@ -70,17 +70,17 @@ def test_changes_three_ops():
         {"reference": "R1", "op": "modify", "part": "47k"},
         {"reference": "C1", "op": "remove", "part": None},
     ]).splitlines()
-    assert lines[0] == "Reference,Part,OP"
-    assert "U1,MCU,add" in lines
-    assert "R1,47k,modify" in lines
-    # remove 行 Part 留空
-    assert "C1,,remove" in lines
+    assert lines[0] == "位号,数值,型号,操作"
+    assert "U1,MCU,,新增" in lines
+    assert "R1,47k,,修改" in lines
+    # remove 行数值型号留空
+    assert "C1,,,不贴" in lines
 
 
 def test_changes_remove_part_blank_even_if_stored():
     # 历史数据里 remove 行可能残留 part，导出一律留空
     lines = changes_to_csv([{"reference": "C1", "op": "remove", "part": "100nF"}]).splitlines()
-    assert lines[1] == "C1,,remove"
+    assert lines[1] == "C1,,,不贴"
 
 
 def test_changes_natural_sort_order():
@@ -120,7 +120,7 @@ def test_changes_roundtrip_through_change_import():
 # ---- 对比差异导出（diff_to_csv）----
 
 def test_diff_empty_only_header():
-    assert diff_to_csv([], "左", "右") == "Reference,左,右,Change\r\n"
+    assert diff_to_csv([], "左", "右") == "位号,左,右,变更\r\n"
 
 
 def test_diff_three_kinds():
@@ -130,7 +130,7 @@ def test_diff_three_kinds():
         {"reference": "R5", "left": "10k", "right": "4.7k", "kind": "modify"},
     ]
     lines = diff_to_csv(rows, "左", "右").splitlines()
-    assert lines[0] == "Reference,左,右,Change"
+    assert lines[0] == "位号,左,右,变更"
     assert "C12,,100nF,add" in lines
     assert "D2,LED红,,remove" in lines
     assert "R5,10k,4.7k,modify" in lines
@@ -147,7 +147,7 @@ def test_diff_none_values_blank_not_placeholder_text():
 def test_diff_uses_caller_supplied_side_labels_as_headers():
     rows = [{"reference": "R1", "left": "10k", "right": "22k", "kind": "modify"}]
     lines = diff_to_csv(rows, "#3 改电阻", "板 5 · #7 加电容").splitlines()
-    assert lines[0] == "Reference,#3 改电阻,板 5 · #7 加电容,Change"
+    assert lines[0] == "位号,#3 改电阻,板 5 · #7 加电容,变更"
 
 
 def test_diff_natural_sort_order():

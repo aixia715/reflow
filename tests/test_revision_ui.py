@@ -44,13 +44,13 @@ def test_second_editor_sees_stale_revision_message(live_server, live_db, browser
     expect(page_b.locator("#node-revision")).to_have_value(str(ws["revision"]))
 
     page_a.locator(".edit-form input[name=reference]").fill("R1")
-    page_a.locator(".edit-form input[name=part]").fill("47k")
+    page_a.locator(".edit-form input[name=value]").fill("47k")
     page_a.locator(".edit-form button.btn-primary").click()
     expect(page_a.locator(".toast")).to_contain_text("已修改")
     expect(page_a.locator("#bom")).to_contain_text("47k")
 
     page_b.locator(".edit-form input[name=reference]").fill("R1")
-    page_b.locator(".edit-form input[name=part]").fill("22k")
+    page_b.locator(".edit-form input[name=value]").fill("22k")
     page_b.locator(".edit-form button.btn-primary").click()
     expect(page_b.locator("body")).to_contain_text("已被 admin 修改，请刷新")
     expect(page_b.locator("#bom")).not_to_contain_text("22k")

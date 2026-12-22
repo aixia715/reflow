@@ -152,13 +152,3 @@ def transfer_board(request: Request, board_id: int, username: str = Form("")):
     return _body(request, conn, toast="✓ 已转让单板")
 
 
-@router.post("/admin/bom-versions/{version_id}/transfer")
-def transfer_bom_version(request: Request, version_id: int, username: str = Form("")):
-    conn = get_conn()
-    try:
-        models.force_transfer_bom_version(
-            conn, request.state.user["id"], version_id, username.strip(),
-        )
-    except ValueError as exc:
-        return _error(request, str(exc))
-    return _body(request, conn, toast="✓ 已更换 BOM 版本负责人")

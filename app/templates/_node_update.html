@@ -1,4 +1,7 @@
 {% include "_bom_table.html" %}
 <div id="changes-panel" class="panel" hx-swap-oob="true">{% include "_changes_panel.html" %}</div>
 <div id="form-error" hx-swap-oob="true"></div>
+{% if not node.is_committed %}
+<span class="badge badge-blue" id="draft-badge" hx-swap-oob="true">未提交 · {{ changes|length }} 条修改</span>
+{% endif %}
 {% include "_lint_flash.html" %}

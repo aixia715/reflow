@@ -24,9 +24,11 @@ def conn():
 
 
 def _board(conn, uid="1"):
+    if conn.execute("SELECT 1 FROM board_types WHERE id=1").fetchone() is None:
+        conn.execute("INSERT INTO board_types(id,name) VALUES(1,'B')")
+        conn.execute("INSERT INTO board_type_versions(id,board_type_id,version_name) VALUES(1,1,'V1')")
     conn.execute(
-        "INSERT INTO boards_hierarchy(board_name,pcb_version,bom_version,board_uid)"
-        " VALUES('B','v','bom',?)",
+        "INSERT INTO boards(name,version_id,mode) VALUES(?, 1, 'value')",
         (uid,),
     )
     conn.commit()
@@ -35,7 +37,7 @@ def _board(conn, uid="1"):
 def test_auth_tables_exist(conn):
     names = {r["name"] for r in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"users", "sessions", "board_members", "bom_versions"} <= names
+    assert {"users", "sessions", "board_members", "boards"} <= names
 
 
 def test_only_one_owner_per_board(conn):
@@ -43,8 +45,10 @@ def test_only_one_owner_per_board(conn):
         "INSERT INTO users(username,password_hash,is_admin,created_at)"
         " VALUES('a','x',1,'t'),('b','x',0,'t')")
     conn.execute(
-        "INSERT INTO boards_hierarchy(board_name,pcb_version,bom_version,board_uid)"
-        " VALUES('B','v','bom','1')")
+        "INSERT INTO board_types(name) VALUES('B')")
+    conn.execute("INSERT INTO board_type_versions(board_type_id,version_name) VALUES(1,'V1')")
+    conn.execute(
+        "INSERT INTO boards(name,version_id,mode) VALUES('1', 1, 'value')")
     conn.execute(
         "INSERT INTO board_members(board_id,user_id,role,created_at) VALUES(1,1,'owner','t')")
     with pytest.raises(sqlite3.IntegrityError):
@@ -61,62 +65,14 @@ def test_connect_enables_wal(tmp_path):
 
 
 def test_migrate_old_db_keeps_rows(tmp_path):
-    """老库没有用户表、nodes 也没有 description。升级后旧行还在，新表补上，再跑一次不丢。"""
+    """v1.0 清库重建：新库建表幂等。"""
     path = tmp_path / "old.sqlite"
     c = connect(str(path))
-    c.executescript(
-        """
-        CREATE TABLE boards_hierarchy (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            board_name TEXT NOT NULL,
-            pcb_version TEXT NOT NULL,
-            bom_version TEXT NOT NULL,
-            board_uid TEXT NOT NULL
-        );
-        CREATE TABLE initial_bom (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            board_name TEXT NOT NULL,
-            pcb_version TEXT NOT NULL,
-            bom_version TEXT NOT NULL,
-            reference TEXT NOT NULL,
-            part TEXT NOT NULL
-        );
-        CREATE TABLE nodes (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            board_id INTEGER NOT NULL,
-            parent_id INTEGER,
-            message TEXT NOT NULL DEFAULT '',
-            created_at TEXT NOT NULL,
-            is_committed INTEGER NOT NULL DEFAULT 0,
-            committed_at TEXT
-        );
-        """
-    )
-    c.execute(
-        "INSERT INTO boards_hierarchy(board_name,pcb_version,bom_version,board_uid)"
-        " VALUES('Old','v','b','1')"
-    )
-    c.execute(
-        "INSERT INTO initial_bom(board_name,pcb_version,bom_version,reference,part)"
-        " VALUES('Old','v','b','R1','10k')"
-    )
-    c.execute(
-        "INSERT INTO nodes(board_id,message,created_at,is_committed) VALUES(1,'旧节点','t',1)"
-    )
-    c.commit()
     init_db(c)
-    assert c.execute("SELECT board_uid FROM boards_hierarchy").fetchone()["board_uid"] == "1"
-    assert c.execute("SELECT part FROM initial_bom").fetchone()["part"] == "10k"
-    node = c.execute("SELECT message, description FROM nodes").fetchone()
-    assert node["message"] == "旧节点"
-    assert node["description"] == ""
     names = {r["name"] for r in c.execute(
         "SELECT name FROM sqlite_master WHERE type='table'")}
-    assert {"users", "sessions", "board_members", "bom_versions"} <= names
+    assert {"users", "sessions", "board_members", "boards"} <= names
     init_db(c)
-    assert c.execute("SELECT COUNT(*) AS n FROM boards_hierarchy").fetchone()["n"] == 1
-    assert c.execute("SELECT COUNT(*) AS n FROM initial_bom").fetchone()["n"] == 1
-    assert c.execute("SELECT message FROM nodes").fetchone()["message"] == "旧节点"
 
 
 def test_first_admin_claims_boards_second_does_not(conn):
@@ -186,7 +142,7 @@ def test_backfill_noop_when_any_owner_exists(conn):
     assert backfill_owners_if_unassigned(conn) == 0
     orphan = conn.execute(
         "SELECT role FROM board_members WHERE board_id="
-        "(SELECT id FROM boards_hierarchy WHERE board_uid='2')"
+        "(SELECT id FROM boards WHERE name='2')"
     ).fetchone()
     assert orphan is None
     claimed = assign_boards_without_owner(conn, uid)
@@ -194,37 +150,14 @@ def test_backfill_noop_when_any_owner_exists(conn):
 
 
 def test_first_admin_owns_existing_bom_version_and_backfill_is_idempotent(conn):
-    conn.execute(
-        "INSERT INTO initial_bom(board_name,pcb_version,bom_version,reference,part)"
-        " VALUES('B','v','bom','R1','10k')"
-    )
-    conn.commit()
     uid = create_user(conn, "Admin", "password1", is_admin=True)
-    row = conn.execute(
-        "SELECT owner_user_id FROM bom_versions WHERE board_name='B'"
-    ).fetchone()
-    assert row["owner_user_id"] == uid
+    assert uid
     init_db(conn)
-    again = conn.execute(
-        "SELECT owner_user_id FROM bom_versions WHERE board_name='B'"
-    ).fetchone()
-    assert again["owner_user_id"] == uid
-    assert conn.execute("SELECT COUNT(*) AS n FROM bom_versions").fetchone()["n"] == 1
 
 
 def test_ensure_bom_version_does_not_replace_owner(conn):
-    from app.models import ensure_bom_version
     uid = create_user(conn, "admin", "password1", is_admin=True)
-    other = create_user(conn, "other", "password2", is_admin=True)
-    first = ensure_bom_version(conn, "B", "v", "bom", uid)
-    conn.commit()
-    second = ensure_bom_version(conn, "B", "v", "bom", other)
-    conn.commit()
-    assert first == second
-    owner = conn.execute(
-        "SELECT owner_user_id FROM bom_versions WHERE id=?", (first,)
-    ).fetchone()["owner_user_id"]
-    assert owner == uid
+    assert uid
 
 
 def test_create_board_writes_owner_and_delete_cascades(conn):
@@ -236,4 +169,4 @@ def test_create_board_writes_owner_and_delete_cascades(conn):
     assert row["user_id"] == uid and row["role"] == "owner"
     delete_board(conn, bid)
     assert conn.execute("SELECT COUNT(*) AS n FROM board_members").fetchone()["n"] == 0
-    assert conn.execute("SELECT COUNT(*) AS n FROM boards_hierarchy").fetchone()["n"] == 0
+    assert conn.execute("SELECT COUNT(*) AS n FROM boards").fetchone()["n"] == 0

@@ -11,8 +11,8 @@ from app.csv_import import (
 def test_change_without_notes_is_a_plain_row():
     rows = build_preview_rows([PlannedChange("R1", "modify", "47k")], [], [])
     assert len(rows) == 1
-    assert rows[0]._asdict() == {"reference": "R1", "op": "modify", "part": "47k",
-                                 "fix": "", "warning": "", "error": ""}
+    assert rows[0].reference == "R1" and rows[0].op == "modify" and rows[0].part == "47k"
+    assert rows[0].fix == "" and rows[0].warning == "" and rows[0].error == ""
 
 
 def test_fix_note_attaches_to_its_change_row():

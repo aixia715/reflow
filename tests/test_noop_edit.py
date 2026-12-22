@@ -10,7 +10,7 @@ append-only 记的是发生过什么，不是最后长什么样。
 """
 
 
-def _board(client, csv="Reference,Part\nR1,10k\nC1,100nF\n"):
+def _board(client, csv="位号,数值\nR1,10k\nC1,100nF\n"):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "N1"},

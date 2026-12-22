@@ -57,6 +57,7 @@
       {% block ctxlinks %}{% endblock %}
       {% if user %}
       {% if user.is_admin %}<a href="/admin/users">用户管理</a>{% endif %}
+      {% if user.is_admin %}<a href="/admin/library">板型库</a>{% endif %}
       <a href="/account/password">修改密码</a>
       <form method="post" action="/logout">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">

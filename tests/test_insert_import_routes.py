@@ -13,7 +13,7 @@ import json
 from app import models
 
 
-def _setup_chain(client, csv="Reference,Part\nR1,10k\nC1,100nF\n"):
+def _setup_chain(client, csv="位号,数值\nR1,10k\nC1,100nF\n"):
     """建 root -> c1 -> c2 -> 草稿；返回 (board_id, c1, c2)。c1 之后可插入。"""
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
@@ -63,7 +63,7 @@ def _staged(resp):
 
 def test_diff_import_plans_modify_against_parent(client):
     bid, c1, c2 = _setup_chain(client)
-    r = _preview(client, bid, c1, "Reference,Part\nR1,47k\n")
+    r = _preview(client, bid, c1, "位号,数值\nR1,47k\n")
     assert r.status_code == 200
     assert _core(_staged(r)) == [{"reference": "R1", "op": "modify",
                            "part": "47k", "action": "set"}]
@@ -71,7 +71,7 @@ def test_diff_import_plans_modify_against_parent(client):
 
 def test_new_reference_is_add(client):
     bid, c1, c2 = _setup_chain(client)
-    r = _preview(client, bid, c1, "Reference,Part\nD9,1uF\n")
+    r = _preview(client, bid, c1, "位号,数值\nD9,1uF\n")
     assert _core(_staged(r)) == [{"reference": "D9", "op": "add",
                            "part": "1uF", "action": "set"}]
 
@@ -79,7 +79,7 @@ def test_new_reference_is_add(client):
 def test_value_equal_to_parent_is_dropped(client):
     """CSV 写回父节点原样 → 这条等于没改，标成 drop 让前端把它从暂存里删掉。"""
     bid, c1, c2 = _setup_chain(client)
-    r = _preview(client, bid, c1, "Reference,Part\nR1,10k\n",
+    r = _preview(client, bid, c1, "位号,数值\nR1,10k\n",
                  changes=json.dumps([{"reference": "R1", "op": "modify",
                                       "part": "47k"}]))
     assert _core(_staged(r)) == [{"reference": "R1", "op": "modify",
@@ -93,7 +93,7 @@ def test_preview_uses_pending_changes_as_base(client):
     但落库仍是相对父节点的 add。"""
     bid, c1, c2 = _setup_chain(client)
     pending = json.dumps([{"reference": "D9", "op": "add", "part": "1uF"}])
-    r = _preview(client, bid, c1, "Reference,Part\nD9,2uF\n", changes=pending)
+    r = _preview(client, bid, c1, "位号,数值\nD9,2uF\n", changes=pending)
     assert _core(_staged(r)) == [{"reference": "D9", "op": "add",
                            "part": "2uF", "action": "set"}]
 
@@ -102,7 +102,7 @@ def test_add_of_reference_already_pending_is_not_a_problem(client):
     """暂存里已 add 过的位号，CSV 不写 OP 时应推断成 modify 而不是报「已存在」。"""
     bid, c1, c2 = _setup_chain(client)
     pending = json.dumps([{"reference": "D9", "op": "add", "part": "1uF"}])
-    r = _preview(client, bid, c1, "Reference,Part\nD9,2uF\n", changes=pending)
+    r = _preview(client, bid, c1, "位号,数值\nD9,2uF\n", changes=pending)
     assert "已存在" not in r.text
 
 
@@ -112,7 +112,7 @@ def test_full_mode_diffs_against_pending_view(client):
     """全量模式：CSV 是插入后的完整目标 BOM，缺席的位号算不贴。"""
     bid, c1, c2 = _setup_chain(client)
     # 父节点（c1）折叠后是 R1=10k, C1=100nF, C9=1uF；目标里去掉 C1
-    r = _preview(client, bid, c1, "Reference,Part\nR1,10k\nC9,1uF\n", mode="full")
+    r = _preview(client, bid, c1, "位号,数值\nR1,10k\nC9,1uF\n", mode="full")
     assert _core(_staged(r)) == [{"reference": "C1", "op": "remove",
                            "part": None, "action": "set"}]
 
@@ -122,20 +122,20 @@ def test_full_mode_diffs_against_pending_view(client):
 def test_rejected_when_position_not_insertable(client):
     bid, c1, c2 = _setup_chain(client)
     # c2 是最后一个已提交节点，子节点是草稿 → 不可插入
-    r = _preview(client, bid, c2, "Reference,Part\nR1,47k\n")
+    r = _preview(client, bid, c2, "位号,数值\nR1,47k\n")
     assert "不可插入" in r.text
 
 
 def test_problem_rows_block_apply(client):
     bid, c1, c2 = _setup_chain(client)
-    r = _preview(client, bid, c1, "Reference,Part\nR1,\n")   # 空 Part
+    r = _preview(client, bid, c1, "位号,数值\nR1,\n")   # 空 Part
     assert "data-staged" not in r.text          # 有问题就不给应用入口
     assert "问题" in r.text
 
 
 def test_malformed_pending_payload_is_rejected(client):
     bid, c1, c2 = _setup_chain(client)
-    r = _preview(client, bid, c1, "Reference,Part\nR1,47k\n", changes="{oops")
+    r = _preview(client, bid, c1, "位号,数值\nR1,47k\n", changes="{oops")
     assert "数据格式不正确" in r.text
 
 
@@ -154,7 +154,7 @@ def test_import_does_not_touch_the_database(client):
     before_nodes = len(models.list_nodes(conn, bid))
     before_cs = len(models.get_changeset(conn, c1))
 
-    _preview(client, bid, c1, "Reference,Part\nR1,47k\nD9,1uF\n")
+    _preview(client, bid, c1, "位号,数值\nR1,47k\nD9,1uF\n")
 
     assert len(models.list_nodes(conn, bid)) == before_nodes
     assert len(models.get_changeset(conn, c1)) == before_cs
@@ -163,7 +163,7 @@ def test_import_does_not_touch_the_database(client):
 def test_values_are_linted_before_staging(client):
     """写进暂存的是归一后的值——与「添加这条」同样的契约。"""
     bid, c1, c2 = _setup_chain(client)
-    r = _preview(client, bid, c1, "Reference,Part\nC1,0.1uF\n")
+    r = _preview(client, bid, c1, "位号,数值\nC1,0.1uF\n")
     staged = _staged(r)
     assert staged[0]["part"] == "100nF"
     # 0.1uF 归一成 100nF，恰好等于父节点原值 → 这条其实没改
@@ -173,7 +173,7 @@ def test_values_are_linted_before_staging(client):
 def test_staged_payload_carries_lint_notes(client):
     """归一提示随载荷回前端——否则导入进暂存的行没有 ⓘ，与手工添加的行观感不一致。"""
     bid, c1, c2 = _setup_chain(client)
-    r = _preview(client, bid, c1, "Reference,Part\nC1,0.22uF\n")
+    r = _preview(client, bid, c1, "位号,数值\nC1,0.22uF\n")
     staged = _staged(r)
     assert staged[0]["part"] == "220nF"
     assert "0.22uF" in staged[0]["fix"]

@@ -8,7 +8,7 @@ def test_smoke_core_flow(tmp_path, monkeypatch):
         "/board/new",
         data={"board_name": "Smoke", "pcb_version": "v1",
               "bom_version": "bomA", "board_uid": "1"},
-        files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+        files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
         follow_redirects=False,
     )
     loc = r.headers["location"].split("?")[0]                       # /board/{id}

@@ -16,7 +16,8 @@
        unplaced: {{ unplaced | tojson }},
        minTs: {{ min_ts | tojson }},
        maxTs: {{ max_ts | tojson }},
-       parentRevision: {{ parent.revision | tojson }}
+       parentRevision: {{ parent.revision | tojson }},
+       valueFirst: {{ value_first | tojson }}
      })'
      @insert-checked.camel="onChecked($event.detail)"
      {# 本页改动只在浏览器里，误刷一次全没。saving 见下方保存表单上的开关。 #}
@@ -93,7 +94,7 @@
         <span class="input-clearable">
           {# 回车取筛选结果第一行的位号与 Part（无匹配才退回键入值），
              与 _bom_table.html 的 firstVisibleRow() 一套行为。 #}
-          <input class="input" placeholder="筛选位号 / Part…" x-model="q" x-ref="filterInput"
+          <input class="input" placeholder="筛选位号 / 数值 / 型号…" x-model="q" x-ref="filterInput"
                  @keydown.enter.prevent="filterEnter()">
           <button type="button" class="input-clear" x-show="q" x-cloak
                   @click="q=''" title="清空" tabindex="-1">×</button>
@@ -106,13 +107,21 @@
       </div>
       <div class="table-scroll">
       <table class="bom">
-        <thead><tr><th>位号</th><th>Part</th><th>状态</th><th></th></tr></thead>
+        <thead><tr><th>位号</th>
+          {% if value_first %}<th>数值</th><th>型号</th>{% else %}<th>型号</th><th>数值</th>{% endif %}
+          <th>状态</th><th></th></tr></thead>
         <tbody>
           <template x-for="r in rows()" :key="'p-'+r.ref">
             <tr x-show="(tab==='all' || tab==='mine' && r.state==='mine') && matchQ(r)"
                 :class="r.state==='mine' ? 'row-'+r.op : ''">
               <td><code x-text="r.ref"></code></td>
-              <td><span x-text="r.part"></span><span class="old-val" x-show="r.op==='modify' && r.old" x-text="r.old"></span></td>
+              {% if value_first %}
+              <td><span x-text="r.value"></span><span class="old-val" x-show="r.op==='modify' && r.old" x-text="r.old"></span></td>
+              <td><span x-text="r.model"></span></td>
+              {% else %}
+              <td><span x-text="r.model"></span></td>
+              <td><span x-text="r.value"></span><span class="old-val" x-show="r.op==='modify' && r.old" x-text="r.old"></span></td>
+              {% endif %}
               <td>
                 <template x-if="r.state==='mine'">
                   <span class="badge" :class="r.op==='add' ? 'badge-green' : 'badge-yellow'"
@@ -126,7 +135,7 @@
                   </button>
                 </template>
                 <template x-if="r.state!=='mine'">
-                  <button type="button" class="icon-btn hover-only" title="修改" aria-label="修改" @click="fill(r.ref,'modify',r.part)">
+                  <button type="button" class="icon-btn hover-only" title="修改" aria-label="修改" @click="fill(r.ref,'modify',r.value,r.model)">
                     <svg class="ico"><use href="#icon-pencil"></use></svg>
                   </button>
                 </template>
@@ -137,7 +146,13 @@
             <tr x-show="(tab==='all' || tab==='removed') && matchQ(r)"
                 :class="r.state==='mine' ? 'row-remove' : ''">
               <td><code x-text="r.ref"></code></td>
-              <td><span class="strike" x-text="r.part || '—'"></span></td>
+              {% if value_first %}
+              <td><span class="strike" x-text="r.value || '—'"></span></td>
+              <td><span class="strike" x-text="r.model || '—'"></span></td>
+              {% else %}
+              <td><span class="strike" x-text="r.model || '—'"></span></td>
+              <td><span class="strike" x-text="r.value || '—'"></span></td>
+              {% endif %}
               <td>
                 <span class="badge" :class="r.state==='mine' ? 'badge-red' : ''"
                       x-text="r.state==='mine' ? '本节点 · 不贴' : '上游 · 不贴'"></span>
@@ -149,7 +164,7 @@
                   </button>
                 </template>
                 <template x-if="r.state!=='mine'">
-                  <button type="button" class="btn-link hover-only" @click="fill(r.ref,'add','')">恢复贴装</button>
+                  <button type="button" class="btn-link hover-only" @click="fill(r.ref,'add','','')">恢复贴装</button>
                 </template>
               </td>
             </tr>
@@ -172,8 +187,11 @@
             <label :class="{on: op==='add'}"><input type="radio" value="add" x-model="op">新增</label>
             <label :class="{on: op==='remove'}"><input type="radio" value="remove" x-model="op">不贴</label>
           </div>
-          <input class="input" x-model="part" x-ref="partInput"
-                 placeholder="新 Part 值" :disabled="op==='remove'"
+          <input class="input" x-model="value" x-ref="partInput"
+                 placeholder="数值" :disabled="op==='remove'"
+                 @keydown.enter.prevent="$refs.addBtn.click()">
+          <input class="input" x-model="model"
+                 placeholder="型号" :disabled="op==='remove'"
                  @keydown.enter.prevent="$refs.addBtn.click()">
           {# 校验、op 推断、元器件值 lint 全在服务端做（/insert/check），这里只发请求和显示结果：
              规则曾在本页 JS 里抄过一份，与 app/validation.py 各改各的必然漂移。
@@ -184,8 +202,8 @@
           <button type="button" class="btn btn-primary" x-ref="addBtn"
                   hx-post="/board/{{ board_id }}/node/{{ parent.id }}/insert/check"
                   hx-swap="none"
-                  :hx-vals="JSON.stringify({reference: ref, op: op, part: part, changes: changesJson(), revision: parentRevision})"
-                  @click="submitted = {ref: ref.trim(), op: op, part: part}"
+                  :hx-vals="JSON.stringify({reference: ref, op: op, value: value, model: model, part: value, changes: changesJson(), revision: parentRevision})"
+                  @click="submitted = {ref: ref.trim(), op: op, value: value, model: model}"
                   @htmx:response-error.camel="editError = '检查失败（服务端返回 ' + $event.detail.xhr.status + '），请重试'"
                   @htmx:send-error.camel="editError = '检查失败：连不上服务，请确认服务在运行后重试'"
                   >添加这条</button>
@@ -217,7 +235,7 @@
                     :data-tip="c.warning" :aria-label="c.warning"><svg class="ico"><use href="#icon-warn"></use></svg></span>
             </span>
             <span class="row-icons">
-              <button type="button" class="icon-btn" title="修改" aria-label="修改" @click="fill(c.reference, c.op==='remove' ? 'remove' : 'modify', c.part)">
+              <button type="button" class="icon-btn" title="修改" aria-label="修改" @click="fill(c.reference, c.op==='remove' ? 'remove' : 'modify', c.value, c.model)">
                 <svg class="ico"><use href="#icon-pencil"></use></svg>
               </button>
               <button type="button" class="icon-btn danger" title="撤销" aria-label="撤销" @click="undo(c.reference)">
@@ -263,7 +281,8 @@ function insertPage(data){
   return {
     placed: data.placed, unplaced: data.unplaced,
     minTs: data.minTs, maxTs: data.maxTs,
-    q: '', tab: 'all', ref: '', op: 'modify', part: '',
+    q: '', tab: 'all', ref: '', op: 'modify', part: '', value: '', model: '',
+    valueFirst: data.valueFirst,
     message: '', description: '', editError: '',
     saving: false,          // 保存插入进行中/已成功 → 解除离开守卫
     submitted: null,        // 「添加这条」点击那一刻的 {ref, op, part} 快照
@@ -287,40 +306,55 @@ function insertPage(data){
       this.sync();
     },
     sync(){ this.$refs.utc.value = this.toUtc(this.$refs.local.value); },
+    asPart(raw){
+      if (!raw) return {value: '', model: '', label: ''};
+      if (typeof raw === 'string') return {value: raw, model: '', label: raw};
+      return {value: raw.value || '', model: raw.model || '',
+              label: raw.label || raw.value || raw.model || ''};
+    },
     matchQ(r){
       const q = this.q.trim().toLowerCase();
       return !q || r.ref.toLowerCase().includes(q)
-                || (r.part || '').toLowerCase().includes(q);
+                || (r.value || '').toLowerCase().includes(q)
+                || (r.model || '').toLowerCase().includes(q);
     },
     rows(){
       const out = [];
       for (const ref of Object.keys(this.placed)){
         const p = this.pending[ref];
         if (p && p.op === 'remove') continue;
-        out.push({ref, part: (p && (p.op==='modify'||p.op==='add')) ? p.part : this.placed[ref],
+        const cur = (p && (p.op==='modify'||p.op==='add')) ? this.asPart(p) : this.asPart(this.placed[ref]);
+        const old = this.asPart(this.placed[ref]);
+        out.push({ref, part: cur.label, value: cur.value, model: cur.model,
                    state: p ? 'mine' : null, op: p ? p.op : null,
-                   old: (p && p.op==='modify') ? this.placed[ref] : null});
+                   old: (p && p.op==='modify') ? old.label : null});
       }
       for (const ref of Object.keys(this.pending)){
         const p = this.pending[ref];
-        if (p.op === 'add' && !(ref in this.placed))
-          out.push({ref, part: p.part, state: 'mine', op: 'add', old: null});
+        if (p.op === 'add' && !(ref in this.placed)){
+          const cur = this.asPart(p);
+          out.push({ref, part: cur.label, value: cur.value, model: cur.model,
+                    state: 'mine', op: 'add', old: null});
+        }
       }
-      out.sort((a,b)=>a.ref.localeCompare(b.ref));
+      out.sort((a,b)=>a.ref.localeCompare(b.ref, undefined, {numeric: true}));
       return out;
     },
     removedRows(){
       const out = [];
       for (const ref of Object.keys(this.pending)){
-        if (this.pending[ref].op === 'remove')
-          out.push({ref, part: this.placed[ref] ?? null, state: 'mine'});
+        if (this.pending[ref].op === 'remove'){
+          const cur = this.asPart(this.placed[ref]);
+          out.push({ref, part: cur.label, value: cur.value, model: cur.model, state: 'mine'});
+        }
       }
       for (const ref of Object.keys(this.unplaced)){
         const p = this.pending[ref];
         if (p && p.op === 'add') continue;   // 已恢复贴装
-        out.push({ref, part: this.unplaced[ref], state: 'upstream'});
+        const cur = this.asPart(this.unplaced[ref]);
+        out.push({ref, part: cur.label, value: cur.value, model: cur.model, state: 'upstream'});
       }
-      out.sort((a,b)=>a.ref.localeCompare(b.ref));
+      out.sort((a,b)=>a.ref.localeCompare(b.ref, undefined, {numeric: true}));
       return out;
     },
     // /insert/check 的回执：ok=false 就地报错；ok=true 时 action 决定这条是记下还是抵消。
@@ -333,7 +367,8 @@ function insertPage(data){
         delete this.pending[d.reference];
         this.toast(`↩ ${d.reference} 已是上游原值，不记这条修改`);
       } else {
-        this.pending[d.reference] = {op: d.op, part: d.part,
+        this.pending[d.reference] = {op: d.op, part: d.part, value: d.value || '',
+                                     model: d.model || '',
                                      fix: d.fix || '', warning: d.warning || ''};
         // 文案与工作区编辑的 toast 对齐（board.edit_node 的 label 表）
         const label = {add: '已新增', modify: '已修改', remove: '已设为不贴'}[d.op];
@@ -344,8 +379,9 @@ function insertPage(data){
       // 三项都要比——只比位号的话，同一位号改 Part（R1→47k 的回执未归就改成
       // R1→48k）仍会被抹掉。submitted 由「添加这条」在点击那一刻快照。
       const s = this.submitted;
-      if (s && s.ref === this.ref.trim() && s.op === this.op && s.part === this.part){
-        this.ref = ''; this.part = ''; this.op = 'modify';
+      if (s && s.ref === this.ref.trim() && s.op === this.op
+          && s.value === this.value && s.model === this.model){
+        this.ref = ''; this.part = ''; this.value = ''; this.model = ''; this.op = 'modify';
         this.$nextTick(() => this.$refs.filterInput && this.$refs.filterInput.focus());
       }
     },
@@ -370,7 +406,8 @@ function insertPage(data){
           if (c.reference in this.pending) dropped++;
           delete this.pending[c.reference];
         } else {
-          this.pending[c.reference] = {op: c.op, part: c.part,
+          this.pending[c.reference] = {op: c.op, part: c.part, value: c.value || '',
+                                       model: c.model || '',
                                        fix: c.fix || '', warning: c.warning || ''};
           set++;
         }
@@ -394,14 +431,17 @@ function insertPage(data){
     },
     // 该位号当前的 Part（只看在贴的行；不贴行没有「现值」可带）
     partOf(ref){
-      if (!ref) return '';
+      if (!ref) return {value: '', model: ''};
       const r = this.rows().find(x => x.ref === ref);
-      return r ? (r.part || '') : '';
+      return r ? {value: r.value || '', model: r.model || ''} : {value: '', model: ''};
     },
     refEnter(){
-      // 不贴时 Part 框是禁用的，没有可补的值，直接提交
+      // 不贴时数值/型号框是禁用的，没有可补的值，直接提交
       if (this.op === 'remove'){ this.$refs.addBtn.click(); return; }
-      if (!this.part.trim()) this.part = this.partOf(this.ref.trim());
+      if (!this.value.trim() && !this.model.trim()) {
+        const cur = this.partOf(this.ref.trim());
+        this.value = cur.value; this.model = cur.model;
+      }
       this.$nextTick(() => {
         const p = this.$refs.partInput;
         if (p) { p.focus(); p.select(); }
@@ -420,22 +460,27 @@ function insertPage(data){
     filterEnter(){
       if (!this.q.trim()) return;
       const r = this.firstVisible();
-      this.fill(r ? r.ref : this.q.trim(), 'modify', r ? (r.part || '') : '');
+      this.fill(r ? r.ref : this.q.trim(), 'modify', r ? (r.value || '') : '', r ? (r.model || '') : '');
       this.$nextTick(() => this.$refs.partInput && this.$refs.partInput.select());
     },
-    fill(ref, op, part){ this.ref = ref; this.op = op; this.part = part || '';
+    fill(ref, op, value, model){
+      this.ref = ref; this.op = op;
+      this.value = value || ''; this.model = model || '';
+      this.part = this.value;
       const panel = this.$refs.editPanel;
       if (panel) panel.scrollIntoView({behavior: 'smooth', block: 'nearest'});
       this.$nextTick(() => this.$refs.partInput && this.$refs.partInput.focus()); },
     pendingList(){
       return Object.keys(this.pending).sort().map(ref => ({
         reference: ref, op: this.pending[ref].op, part: this.pending[ref].part,
+        value: this.pending[ref].value || '', model: this.pending[ref].model || '',
         fix: this.pending[ref].fix || '', warning: this.pending[ref].warning || ''}));
     },
-    // 提交给 /insert 与 /insert/check 的载荷只带三个字段，lint 文案不回传服务端
+    // 提交给 /insert 与 /insert/check 的载荷带数值/型号；lint 文案不回传服务端
     changesJson(){
       return JSON.stringify(this.pendingList().map(
-        c => ({reference: c.reference, op: c.op, part: c.part})));
+        c => ({reference: c.reference, op: c.op, part: c.value || c.part,
+               value: c.value || '', model: c.model || ''})));
     },
   };
 }

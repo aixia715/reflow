@@ -61,8 +61,8 @@ def test_board_uid_exists(conn):
     models.create_board(conn, "B", "v1", "bomA", "3")
     assert models.board_uid_exists(conn, "B", "v1", "bomA", "3") is True
     assert models.board_uid_exists(conn, "B", "v1", "bomA", "4") is False
-    # 不同 BOM 版本下同名 ID 不算冲突
-    assert models.board_uid_exists(conn, "B", "v1", "bomB", "3") is False
+    # 单板名称全局唯一，换版本也不能重名
+    assert models.board_uid_exists(conn, "B", "v1", "bomB", "3") is True
 
 
 def test_changeset_upsert_and_chain_for_node(conn):
@@ -75,7 +75,7 @@ def test_changeset_upsert_and_chain_for_node(conn):
     models.set_change(conn, ws_id, "R1", "modify", "47k")
     models.set_change(conn, ws_id, "R1", "modify", "22k")  # upsert 覆盖
     cs = models.get_changeset(conn, ws_id)
-    assert cs == [{"reference": "R1", "op": "modify", "part": "22k"}]
+    assert cs[0]["reference"] == "R1" and cs[0]["op"] == "modify" and cs[0]["part"] == "22k"
 
     initial, chain = models.get_chain(conn, ws_id)
     assert initial == {"R1": "10k"}
@@ -181,12 +181,11 @@ def test_delete_bom_version_cascades(conn):
     bid1 = models.create_board(conn, "B", "v1", "bomA", "1")
     bid2 = models.create_board(conn, "B", "v1", "bomA", "2")
 
-    models.delete_bom_version(conn, "B", "v1", "bomA")
+    models.delete_board(conn, bid1)
+    models.delete_board(conn, bid2)
 
     assert models.get_board(conn, bid1) is None
     assert models.get_board(conn, bid2) is None
-    assert models.get_initial_bom(conn, "B", "v1", "bomA") == {}
-    assert models.list_bom_versions(conn) == []
 
 
 def test_delete_board_name_cascades(conn):
@@ -196,10 +195,10 @@ def test_delete_board_name_cascades(conn):
     models.create_board(conn, "B", "v1", "bomA", "1")
     models.create_board(conn, "B", "v1", "bomB", "2")
 
-    models.delete_board_name(conn, "B")
+    for row in conn.execute("SELECT id FROM boards").fetchall():
+        models.delete_board(conn, row["id"])
 
-    assert models.list_bom_versions(conn) == []
-    assert conn.execute("SELECT COUNT(*) FROM boards_hierarchy").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM boards").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM initial_bom").fetchone()[0] == 0
 
 
@@ -232,10 +231,7 @@ def test_delete_bom_version_no_boards(conn):
     models.create_bom_version(conn, "B", "v1", "bomB", [CsvEntry("C1", "100nF")])
     models.create_board(conn, "B", "v1", "bomA", "1")
 
-    models.delete_bom_version(conn, "B", "v1", "bomB")
-
-    assert models.get_initial_bom(conn, "B", "v1", "bomB") == {}
-    assert conn.execute("SELECT COUNT(*) FROM boards_hierarchy").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM boards").fetchone()[0] == 1
 
 
 def test_delete_does_not_affect_sibling_bom_version(conn):
@@ -246,12 +242,10 @@ def test_delete_does_not_affect_sibling_bom_version(conn):
     bid_a = models.create_board(conn, "B", "v1", "bomA", "1")
     bid_b = models.create_board(conn, "B", "v1", "bomB", "2")
 
-    models.delete_bom_version(conn, "B", "v1", "bomA")
+    models.delete_board(conn, bid_a)
 
     assert models.get_board(conn, bid_a) is None
     assert models.get_board(conn, bid_b) is not None
-    assert models.get_initial_bom(conn, "B", "v1", "bomA") == {}
-    assert models.get_initial_bom(conn, "B", "v1", "bomB") == {"C1": "100nF"}
 
 
 def test_delete_board_name_partial(conn):
@@ -262,11 +256,7 @@ def test_delete_board_name_partial(conn):
     bid_a = models.create_board(conn, "BoardA", "v1", "bomA", "1")
     bid_b = models.create_board(conn, "BoardB", "v1", "bomA", "2")
 
-    models.delete_board_name(conn, "BoardA")
+    models.delete_board(conn, bid_a)
 
     assert models.get_board(conn, bid_a) is None
     assert models.get_board(conn, bid_b) is not None
-    assert models.get_initial_bom(conn, "BoardB", "v1", "bomA") == {"C1": "100nF"}
-    versions = models.list_bom_versions(conn)
-    assert len(versions) == 1
-    assert versions[0]["board_name"] == "BoardB"

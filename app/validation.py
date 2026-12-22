@@ -3,6 +3,8 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+from app.bom import MODE_VALUE, Part, part_from, part_of, validate_placed_part
+
 
 def validate_changes_payload(changes: str) -> tuple[list[dict], str | None]:
     """校验前端提交的 changes JSON：语法、形状、字段类型、位号唯一性。
@@ -10,13 +12,7 @@ def validate_changes_payload(changes: str) -> tuple[list[dict], str | None]:
     返回 (payload, error)；error 非 None 时 payload 为空。空数组不算错误，
     「空修改」的文案各路由不同，由调用方判断。
 
-    op / part 允许缺省或为 None——CSV 的 OP 列留空即表示交给 op 推断。
-
-    正常界面走 |tojson / JSON.stringify 生成，形状必然正确；本函数防的是手工
-    拼接的畸形请求体：validate_edit 会对 part 调 .strip()，非字符串真值会打穿；
-    RecursionError 是 RuntimeError 的子类，深嵌套 JSON 能绕过对 ValueError /
-    TypeError 的捕获；位号重复则会让 set_change 的 upsert 后者覆盖前者，审计
-    日志留下一条从未生效的记录。
+    op / value / model 允许缺省或为 None——CSV 的操作列留空即表示交给 op 推断。
     """
     try:
         payload = json.loads(changes)
@@ -27,8 +23,8 @@ def validate_changes_payload(changes: str) -> tuple[list[dict], str | None]:
     for c in payload:
         if not isinstance(c.get("reference"), str):
             return [], "数据格式不正确"
-        for field in ("part", "op"):
-            if not (c.get(field) is None or isinstance(c.get(field), str)):
+        for field in ("value", "model", "part", "op"):
+            if field in c and not (c.get(field) is None or isinstance(c.get(field), str)):
                 return [], "数据格式不正确"
     refs = [c["reference"].strip() for c in payload]
     if len(set(refs)) != len(refs):
@@ -101,30 +97,34 @@ def _canonical(d: datetime) -> str:
 
 
 def validate_edit(
-    full_bom: dict[str, str], reference: str, op: str, part: str | None
+    full_bom: dict[str, Part], reference: str, op: str,
+    value: str | None = None, model: str | None = None,
+    *, mode: str = MODE_VALUE, part: str | None = None,
 ) -> str | None:
     """校验对折叠后 BOM 的一次位号编辑。
 
     full_bom: 被编辑节点折叠后的完整 BOM（根节点即初始 BOM）。
     reference: 位号；允许未裁剪，函数内部会 strip。
     op: 'add' | 'modify' | 'remove'。
-    part: 新 Part 值；只判断非空、不裁剪（存储前的清理由调用方负责）；remove 时忽略。
+    value / model: 新的数值与型号；remove 时忽略。
+    part: 兼容旧调用，当作数值。
     合法返回 None，否则返回中文错误消息。
     """
     reference = (reference or "").strip()
     if not reference:
         return "位号不能为空"
-    has_part = bool((part or "").strip())
     if op == "add":
         if reference in full_bom:
             return f"位号 {reference} 已存在，请用「修改」"
-        if not has_part:
-            return "新增位号必须填写 Part"
+        err = validate_placed_part(part_from(value if value is not None else part, model), mode)
+        if err:
+            return err
     elif op == "modify":
         if reference not in full_bom:
             return f"位号 {reference} 不存在，无法修改"
-        if not has_part:
-            return "修改必须填写新 Part 值"
+        err = validate_placed_part(part_from(value if value is not None else part, model), mode)
+        if err:
+            return err
     elif op == "remove":
         if reference not in full_bom:
             return f"位号 {reference} 不存在或已是不贴状态"
@@ -141,3 +141,14 @@ def validate_new_name(new: str | None) -> str | None:
     if not (new or "").strip():
         return "名称不能为空"
     return None
+
+
+def missing_models(boms: list[dict[str, Part]]) -> list[str]:
+    """型号模式切换前：收集所有节点上缺型号的已贴装位号。"""
+    missing: set[str] = set()
+    for bom in boms:
+        for ref, part in bom.items():
+            if not (part_of(part).model or "").strip():
+                missing.add(ref)
+    from app.bom import natural_sort_key
+    return sorted(missing, key=natural_sort_key)

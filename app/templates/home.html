@@ -1,75 +1,25 @@
 {% extends "base.html" %}
 {% block title %}Reflow — 单板 BOM 状态管理{% endblock %}
-{% block ctxlinks %}<a class="btn btn-primary" href="/board/new">＋ 新建单板</a>{% endblock %}
+{% block ctxlinks %}
+{% if is_admin %}<a class="btn btn-primary" href="/board/new">＋ 新建单板</a>{% endif %}
+{% endblock %}
 {% block content %}
 {% if not groups %}
 <div class="empty">
   <h1>你还没有被加入任何单板</h1>
-  <p class="muted">点右上角「＋ 新建单板」可以建一块新的；已有的板要请所有者把你加为成员。</p>
+  <p class="muted">{% if is_admin %}点右上角「＋ 新建单板」可以建一块新的。{% else %}已有的板要请负责人把你加为成员。{% endif %}</p>
 </div>
 {% endif %}
-{% for name, versions in groups.items() %}
-<div class="group-title" x-data="{open:false, editing:false}" @click.outside="open=false">
-  <span x-show="!editing">📋 {{ name }}</span>
-  <form x-show="editing" x-cloak class="rename-form" hx-post="/board-group/rename"
-        hx-swap="none" @submit="editing=false">
-    <input type="hidden" name="board_name" value="{{ name }}">
-    <input class="rename-input" name="new_name" value="{{ name }}"
-           x-ref="gi" @keydown.escape="editing=false"
-           x-effect="editing && $nextTick(() => $refs.gi.select())">
-  </form>
-  {% if group_owns[name] %}
-  <span class="menu" x-show="!editing">
-    <button class="menu-btn" @click="open=!open" title="操作">⋯</button>
-    <div class="menu-pop" x-show="open" x-cloak>
-      <button type="button" @click="editing=true; open=false">✏️ 重命名</button>
-      <button type="button" class="del"
-              hx-delete="/board-group?board_name={{ name | urlencode }}"
-              hx-target="#modal" hx-swap="innerHTML">🗑 删除整组</button>
-    </div>
-  </span>
-  {% endif %}
-</div>
-{% for v in versions %}
+{% for type_name, group in groups.items() %}
+<div class="group-title">📋 {{ type_name }}</div>
+{% for version_name, v in group.versions.items() %}
 <div class="panel version">
-  <div class="version-head" x-data="{open:false, editing:false}" @click.outside="open=false">
-    <span class="badge {{ v.pcb_version | pcb_badge_class }}"
-          x-show="editing!=='pcb'">PCB {{ v.pcb_version }}</span>
-    <form x-show="editing==='pcb'" x-cloak class="rename-form" hx-post="/pcb-version/rename"
-          hx-swap="none" @submit="editing=false">
-      <input type="hidden" name="board_name" value="{{ name }}">
-      <input type="hidden" name="pcb_version" value="{{ v.pcb_version }}">
-      <input class="rename-input" name="new_name" value="{{ v.pcb_version }}"
-             x-ref="pi" @keydown.escape="editing=false"
-             x-effect="editing==='pcb' && $nextTick(() => $refs.pi.select())">
-    </form>
-    <b x-show="editing!=='bom'">{{ v.bom_version }}</b>
-    <form x-show="editing==='bom'" x-cloak class="rename-form" hx-post="/bom-version/rename"
-          hx-swap="none" @submit="editing=false">
-      <input type="hidden" name="board_name" value="{{ name }}">
-      <input type="hidden" name="pcb_version" value="{{ v.pcb_version }}">
-      <input type="hidden" name="bom_version" value="{{ v.bom_version }}">
-      <input class="rename-input" name="new_name" value="{{ v.bom_version }}"
-             x-ref="bi" @keydown.escape="editing=false"
-             x-effect="editing==='bom' && $nextTick(() => $refs.bi.select())">
-    </form>
-    <span class="muted">{{ v.ref_count }} 个位号 · {{ v.boards|length }} 块单板</span>
-    {% if v.owns_pcb or v.owns_bom %}
-    <span class="menu ml-auto" x-show="!editing">
-      <button class="menu-btn" @click="open=!open" title="操作">⋯</button>
-      <div class="menu-pop" x-show="open" x-cloak>
-        {% if v.owns_pcb %}
-        <button type="button" @click="editing='pcb'; open=false">✏️ 重命名 PCB版本</button>
-        {% endif %}
-        {% if v.owns_bom %}
-        <button type="button" @click="editing='bom'; open=false">✏️ 重命名 BOM版本</button>
-        <button type="button" class="del"
-                hx-delete="/bom-version?board_name={{ name | urlencode }}&pcb_version={{ v.pcb_version | urlencode }}&bom_version={{ v.bom_version | urlencode }}"
-                hx-target="#modal" hx-swap="innerHTML">🗑 删除 BOM 版本</button>
-        {% endif %}
-      </div>
-    </span>
+  <div class="version-head">
+    <b>{{ v.version_name }}</b>
+    {% if v.pcb_label %}
+    <span class="badge {{ v.pcb_label | pcb_badge_class }}">PCB {{ v.pcb_label }}</span>
     {% endif %}
+    <span class="muted">{{ v.boards|length }} 块单板</span>
   </div>
   {% if v.boards %}
   <div class="chips">
@@ -77,25 +27,18 @@
     <span class="chip-wrap" x-data="{open:false, editing:false}" @click.outside="open=false">
       <a class="chip {{ 'pending' if b.pending else '' }}" href="/board/{{ b.id }}"
          x-show="!editing">
-        板 {{ b.board_uid }}
-        {% if b.role == 'owner' %}<span class="badge badge-green">所有者</span>
+        {{ b.name }}
+        {% if b.role == 'owner' %}<span class="badge badge-green">负责人</span>
         {% elif b.role == 'editor' %}<span class="badge badge-blue">可编辑</span>
         {% else %}<span class="badge">只读</span>{% endif %}
         <span class="muted">· {{ b.node_count }} 个节点{% if b.pending %} · {{ b.pending }} 条未提交{% endif %}</span>
       </a>
-      <form x-show="editing" x-cloak class="rename-form" hx-post="/board/{{ b.id }}/rename"
-            hx-swap="none" @submit="editing=false">
-        <input class="rename-input" name="new_name" value="{{ b.board_uid }}"
-               x-ref="ci{{ b.id }}" @keydown.escape="editing=false"
-               x-effect="editing && $nextTick(() => $refs['ci{{ b.id }}'].select())">
-      </form>
-      {% if b.role == 'owner' %}
+      {% if is_admin %}
       <span class="menu" x-show="!editing">
         <button class="menu-btn chip-menu" @click="open=!open" title="操作">⋯</button>
         <div class="menu-pop" x-show="open" x-cloak>
-          <button type="button" @click="editing=true; open=false">✏️ 重命名</button>
           <button type="button" class="del" hx-delete="/board/{{ b.id }}"
-                  hx-confirm="确认删除单板「{{ b.board_uid }}」？此操作将同时删除该单板所有节点记录，不可恢复。">🗑 删除单板</button>
+                  hx-confirm="确认删除单板「{{ b.name }}」？此操作将同时删除该单板所有节点记录，不可恢复。">🗑 删除单板</button>
         </div>
       </span>
       {% endif %}

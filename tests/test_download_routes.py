@@ -6,7 +6,7 @@ def _setup_board(client):
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
                     files={"file": ("bom.csv",
-                                    "Reference,Part\nR1,10k\nC1,100nF\n", "text/csv")},
+                                    "位号,数值\nR1,10k\nC1,100nF\n", "text/csv")},
                     follow_redirects=False)
     return int(r.headers["location"].split("?")[0].rsplit("/", 1)[-1])
 
@@ -32,9 +32,9 @@ def test_download_body_has_header_and_rows(client):
     text = client.get(f"/board/{board_id}/node/{ws}/download").text
     # 响应带 UTF-8 BOM（Excel 兼容），消费端剥掉后首行是表头
     lines = text.lstrip("﻿").splitlines()
-    assert lines[0] == "Reference,Part"
-    assert "R1,10k" in lines
-    assert "C1,100nF" in lines
+    assert lines[0] == "位号,数值,型号"
+    assert "R1,10k," in lines
+    assert "C1,100nF," in lines
 
 
 def test_download_draft_reflects_edits(client):
@@ -148,8 +148,8 @@ def test_download_changes_scope(client):
     assert r.status_code == 200
     assert "text/csv" in r.headers["content-type"]
     lines = r.text.lstrip("﻿").splitlines()
-    assert lines[0] == "Reference,Part,OP"
-    assert lines[1:] == ["C1,,remove", "R1,47k,modify", "U1,MCU,add"]
+    assert lines[0] == "位号,数值,型号,操作"
+    assert lines[1:] == ["C1,,,不贴", "R1,47k,,修改", "U1,MCU,,新增"]
 
 
 def test_download_changes_excludes_inherited_rows(client):
@@ -159,7 +159,7 @@ def test_download_changes_excludes_inherited_rows(client):
                 data={"reference": "R1", "op": "modify", "part": "47k"})
     ws = _workspace_id(client, board_id)
     text = client.get(f"/board/{board_id}/node/{ws}/download?scope=changes").text
-    assert "R1,47k,modify" in text
+    assert "R1,47k,,修改" in text
     # C1 在折叠 BOM 里，但本节点没动过它
     assert "C1" not in text
 
@@ -171,7 +171,7 @@ def test_download_scope_full_is_default(client):
     default = client.get(f"/board/{board_id}/node/{ws}/download").text
     explicit = client.get(f"/board/{board_id}/node/{ws}/download?scope=full").text
     assert default == explicit
-    assert default.lstrip("﻿").splitlines()[0] == "Reference,Part"
+    assert default.lstrip("﻿").splitlines()[0] == "位号,数值,型号"
 
 
 def test_download_changes_root_node_400(client):

@@ -50,7 +50,7 @@ def test_editor_sees_own_name_and_legacy_actor_on_log(live_server, live_db, brow
     page.goto(f"{live_server}/board/{bid}/node/{draft_id}")
     form = page.locator("aside form.edit-form").first
     form.locator("input[name=reference]").fill("R1")
-    form.locator("input[name=part]").fill("47k")
+    form.locator("input[name=value]").fill("47k")
     form.locator("button.btn-primary").click()
     expect(page.locator(".toast")).to_contain_text("R1")
 

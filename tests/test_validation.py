@@ -16,11 +16,11 @@ def test_remove_unknown_reference_rejected():
 
 
 def test_modify_requires_part():
-    assert "Part" in validate_edit(BOM, "R1", "modify", "  ")
+    assert validate_edit(BOM, "R1", "modify", "  ")
 
 
 def test_add_requires_part():
-    assert "Part" in validate_edit(BOM, "R9", "add", "")
+    assert validate_edit(BOM, "R9", "add", "")
 
 
 def test_empty_reference_rejected():

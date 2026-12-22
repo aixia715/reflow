@@ -2,6 +2,7 @@ import sqlite3
 from typing import NamedTuple
 
 from app import models, audit, storage
+from app.bom import Part, part_of
 from app.bom_engine import resolve_reference
 
 
@@ -65,7 +66,7 @@ def preview_insert_conflicts(conn, parent_id, changes) -> list[Conflict]:
     found: list[Conflict] = []
     for ch in changes:
         ref = (ch.get("reference") or "").strip()
-        new_value = None if ch.get("op") == "remove" else ch.get("part")
+        new_value = None if ch.get("op") == "remove" else part_of(ch)
         found.extend(_detect_downstream_conflicts(conn, parent, ref, new_value))
     return found
 
@@ -91,13 +92,13 @@ def apply_node_edit(conn, node_id, reference, op, part,
     commit=False 时不提交。乐观锁由路由先 bump_revision，再调用这里，最后一次提交。
     """
     old_value = _resolved_value(conn, node_id, reference)
-    new_value = None if op == "remove" else part
+    new_value = None if op == "remove" else part_of(part)
     node = models.get_node(conn, node_id)
     try:
         if drop_noop and is_noop_against_parent(conn, node, new_value, reference):
             models.delete_change(conn, node_id, reference, commit=False)
         else:
-            models.set_change(conn, node_id, reference, op, part, commit=False)
+            models.set_change(conn, node_id, reference, op, new_value, commit=False)
         # 日志无论如何都记：append-only 记的是发生过什么，不是最后长什么样，
         # 「改成 47k 又改回 10k」是确实发生过的两次编辑。
         audit.record_edit(

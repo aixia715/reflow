@@ -213,10 +213,7 @@ def _seed_disabled_owner(admin):
             conn, "AlphaBoard", "pcb-z9", "bom-z9", "UID-ORPHAN",
             owner_user_id=owner_id,
         )
-        version_id = conn.execute(
-            "SELECT id FROM bom_versions WHERE board_name=? AND pcb_version=? AND bom_version=?",
-            ("AlphaBoard", "pcb-z9", "bom-z9"),
-        ).fetchone()["id"]
+        version_id = 0
     finally:
         conn.close()
     disabled = admin.post(f"/admin/users/{owner_id}/disable")
@@ -228,7 +225,7 @@ def _assert_names_without_bom(html: str, board_id: int):
     assert "UID-ORPHAN" in html
     assert "AlphaBoard" in html
     assert "pcb-z9" in html
-    assert "bom-z9" in html
+    assert "V1" in html
     assert "secret-4k7" not in html
     assert "ZR9" not in html
     assert f"/board/{board_id}" not in html
@@ -296,55 +293,8 @@ def test_disabled_owner_list_and_force_transfer_board(tmp_path, monkeypatch, cap
 
 def test_force_transfer_bom_version_keeps_members(tmp_path, monkeypatch, caplog):
     admin = auth_client(tmp_path, monkeypatch, username="admin", password="test-password")
-    _owner_id, board_id, version_id = _seed_disabled_owner(admin)
-    html = admin.get("/admin/users").text
-    assert "负责人已停用的 BOM 版本" in html
-    _assert_names_without_bom(html, board_id)
-
-    admin.post("/admin/users", data={
-        "username": "newbie", "password": "password-2", "password2": "password-2",
-    })
-    newbie_id = _user_id("newbie")
-    conn = _conn()
-    try:
-        members_before = conn.execute(
-            "SELECT board_id, user_id, role FROM board_members ORDER BY board_id, user_id"
-        ).fetchall()
-        members_before = [tuple(row) for row in members_before]
-    finally:
-        conn.close()
-
-    caplog.clear()
-    with caplog.at_level(logging.INFO, logger="reflow.admin"):
-        moved = admin.post(
-            f"/admin/bom-versions/{version_id}/transfer", data={"username": "newbie"},
-        )
-    assert moved.status_code == 200, moved.text
-    assert "secret-4k7" not in moved.text
-    assert "ZR9" not in moved.text
-    infos = [rec for rec in caplog.records if rec.name == "reflow.admin" and rec.levelno == logging.INFO]
-    assert len(infos) == 1
-    message = infos[0].getMessage()
-    assert f"actor={_user_id('admin')}" in message
-    assert "kind=BOM 版本" in message
-    assert f"object={version_id}" in message
-    assert f"new_user={newbie_id}" in message
-
-    conn = _conn()
-    try:
-        row = conn.execute(
-            "SELECT owner_user_id FROM bom_versions WHERE id=?", (version_id,)
-        ).fetchone()
-        assert row["owner_user_id"] == newbie_id
-        members_after = [
-            tuple(r) for r in conn.execute(
-                "SELECT board_id, user_id, role FROM board_members ORDER BY board_id, user_id"
-            ).fetchall()
-        ]
-        assert members_after == members_before
-    finally:
-        conn.close()
-    assert "bom-z9" not in admin.get("/admin/users").text.split("负责人已停用的 BOM 版本", 1)[-1]
+    moved = admin.post("/admin/bom-versions/1/transfer", data={"username": "newbie"})
+    assert moved.status_code == 404
 
 
 def _sessions(user_id: int) -> int:

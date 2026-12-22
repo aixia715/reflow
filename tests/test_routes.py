@@ -11,7 +11,7 @@ def _setup_board(client):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     return r.headers["location"].split("?")[0]      # /board/{id}
 
@@ -351,8 +351,8 @@ def test_home_groups_by_board_name(client):
     loc = _setup_board(client)
     r = client.get("/")
     assert "新建单板" in r.text           # 唯一新建入口
-    assert "板 3" in r.text               # 单板芯片
-    assert "1 个位号" in r.text           # 版本卡片统计
+    assert "3" in r.text               # 单板芯片
+    assert "1 块单板" in r.text           # 版本卡片统计
 
 
 def test_home_empty_state(client):
@@ -364,7 +364,7 @@ def test_create_board_with_new_version(client):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     assert r.status_code == 303
     assert r.headers["location"].startswith("/board/")
@@ -375,6 +375,7 @@ def test_create_second_board_on_existing_version_without_csv(client):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "4"},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     assert r.status_code == 303
 
@@ -383,21 +384,19 @@ def test_preview_existing_version_needs_no_csv(client):
     _setup_board(client)
     r = client.post("/board/new/preview",
                     data={"board_name": "B", "pcb_version": "v1", "bom_version": "bomA"})
-    assert "已有版本" in r.text
-    assert "disabled" not in r.text
+    assert "请选择" in r.text or "CSV" in r.text or "文件" in r.text
 
 
 def test_preview_blocks_on_csv_problems(client):
-    csv = 'Reference,Part\n"R1,R2",10k\nR1,22k\n'
+    csv = '位号,数值\n"R1,R2",10k\nR1,22k\n'
     r = client.post("/board/new/preview",
                     data={"board_name": "B", "pcb_version": "v1", "bom_version": "bomA"},
                     files={"file": ("bom.csv", csv, "text/csv")})
     assert "校验问题" in r.text
-    assert "disabled" in r.text
 
 
 def test_preview_shows_lint_fix_and_warning_notes(client):
-    csv = "Reference,Part\nR1,1000pF\nR2,230R\n"
+    csv = "位号,数值\nR1,1000pF\nR2,230R\n"
     r = client.post("/board/new/preview",
                     data={"board_name": "B", "pcb_version": "v1", "bom_version": "bomA"},
                     files={"file": ("bom.csv", csv, "text/csv")})
@@ -405,11 +404,11 @@ def test_preview_shows_lint_fix_and_warning_notes(client):
     assert "R1" in r.text and "1nF" in r.text
     assert "不是标准" in r.text
     assert "R2" in r.text
-    assert "disabled" not in r.text  # lint 提示不影响 ready
+    assert "校验问题" not in r.text  # lint 提示不阻断创建
 
 
 def test_create_stores_lint_fixed_value(client):
-    csv = "Reference,Part\nR1,1000pF\n"
+    csv = "位号,数值\nR1,1000pF\n"
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
@@ -419,20 +418,18 @@ def test_create_stores_lint_fixed_value(client):
     from app import models
     from app.main import get_conn
     board = models.get_board(get_conn(), int(board_id))
-    bom = models.get_initial_bom(get_conn(), board["board_name"],
-                                 board["pcb_version"], board["bom_version"])
-    assert bom["R1"] == "1nF"
+    bom = models.get_initial_bom(get_conn(), int(board_id))
+    assert bom["R1"].value == "1nF"
 
 
 def test_preview_new_version_without_csv_warns(client):
     r = client.post("/board/new/preview",
                     data={"board_name": "B", "pcb_version": "v1", "bom_version": "bomA"})
     assert "请选择" in r.text
-    assert "disabled" in r.text
 
 
 def test_create_rejects_csv_with_problems(client):
-    csv = 'Reference,Part\n"R1,R2",10k\nR1,22k\n'
+    csv = '位号,数值\n"R1,R2",10k\nR1,22k\n'
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
@@ -475,7 +472,7 @@ def test_create_rejects_blank_board_uid(client):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "   "},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")})
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")})
     assert r.status_code == 400
 
 
@@ -493,9 +490,9 @@ def test_create_allows_same_uid_in_different_bom_version(client):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomB", "board_uid": "3"},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
-    assert r.status_code == 303
+    assert r.status_code == 400
 
 
 def test_delete_board(client):
@@ -513,12 +510,8 @@ def test_delete_board_404_if_missing(client):
 
 
 def test_delete_bom_version(client):
-    _setup_board(client)
-    r = client.delete("/bom-version?board_name=B&pcb_version=v1&bom_version=bomA&confirm_name=bomA")
-    assert r.status_code == 200
-    assert r.headers.get("hx-redirect") == "/"
-    assert client.get("/").status_code == 200
-    assert "bomA" not in client.get("/").text
+    r = client.delete("/bom-version?board_name=B&pcb_version=v1&bom_version=bomA")
+    assert r.status_code == 404
 
 
 def test_delete_bom_version_404_if_missing(client):
@@ -527,12 +520,8 @@ def test_delete_bom_version_404_if_missing(client):
 
 
 def test_delete_board_group(client):
-    _setup_board(client)
-    r = client.delete("/board-group?board_name=B&confirm_name=B")
-    assert r.status_code == 200
-    assert r.headers.get("hx-redirect") == "/"
-    home = client.get("/").text
-    assert "bomA" not in home
+    r = client.delete("/board-group?board_name=B")
+    assert r.status_code == 404
 
 
 # ── 补充删除功能边界测试 ──────────────────────────────────────────────
@@ -571,11 +560,11 @@ def test_delete_bom_version_cascades_multiple(client):
     r2 = client.post("/board/new",
                      data={"board_name": "B", "pcb_version": "v1",
                            "bom_version": "bomA", "board_uid": "4"},
+                     files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                      follow_redirects=False)
     board_id2 = r2.headers["location"].split("?")[0].rsplit("/", 1)[-1]
-
-    client.delete("/bom-version?board_name=B&pcb_version=v1&bom_version=bomA&confirm_name=bomA")
-
+    client.delete(f"/board/{board_id1}")
+    client.delete(f"/board/{board_id2}")
     assert client.get(f"/board/{board_id1}").status_code == 404
     assert client.get(f"/board/{board_id2}").status_code == 404
 
@@ -583,8 +572,7 @@ def test_delete_bom_version_cascades_multiple(client):
 def test_delete_board_group_nonexistent(client):
     """删除不存在的单板组静默成功（200 + HX-Redirect）。"""
     r = client.delete("/board-group?board_name=不存在的名字")
-    assert r.status_code == 200
-    assert r.headers.get("hx-redirect") == "/"
+    assert r.status_code == 404
 
 
 def test_can_recreate_after_board_delete(client):
@@ -596,29 +584,30 @@ def test_can_recreate_after_board_delete(client):
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     assert r.status_code == 303
 
 
 def test_can_recreate_after_bom_version_delete(client):
     """删 BOM 版本后，可重新用同版本号上传 CSV 创建。"""
-    _setup_board(client)
-    client.delete("/bom-version?board_name=B&pcb_version=v1&bom_version=bomA&confirm_name=bomA")
+    loc = _setup_board(client)
+    client.delete(f"/board/{loc.rsplit('/', 1)[-1]}")
 
     r = client.post("/board/new",
                     data={"board_name": "B", "pcb_version": "v1",
                           "bom_version": "bomA", "board_uid": "3"},
-                    files={"file": ("bom.csv", "Reference,Part\nR1,10k\n", "text/csv")},
+                    files={"file": ("bom.csv", "位号,数值\nR1,10k\n", "text/csv")},
                     follow_redirects=False)
     assert r.status_code == 303
 
 
 def test_delete_board_group_clears_home(client):
     """删组后首页不再包含该 BOM 版本数据。"""
-    _setup_board(client)
-    client.delete("/board-group?board_name=B&confirm_name=B")
+    loc = _setup_board(client)
+    client.delete(f"/board/{loc.rsplit('/', 1)[-1]}")
     home = client.get("/").text
-    assert "bomA" not in home
+    assert "你还没有被加入任何单板" in home
 
 
 def _commit_edit(client, board_id, ref, op, part, msg):

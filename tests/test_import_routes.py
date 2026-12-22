@@ -83,9 +83,9 @@ def test_preview_lists_problems_and_omits_apply_button(client):
 def test_preview_rejects_csv_without_required_columns(client):
     board_id = _setup_board(client)
     ws = _workspace_id(board_id)
-    r = _preview(client, board_id, ws, b"Reference,Value\nR1,10k\n")
+    r = _preview(client, board_id, ws, b"Reference,Foo\nR1,10k\n")
     assert r.status_code == 200
-    assert "必须包含 Reference 和 Part 两列" in r.text
+    assert "必须包含 位号、数值、型号 列" in r.text
 
 
 def test_preview_rejects_non_utf8_file(client):
@@ -93,7 +93,7 @@ def test_preview_rejects_non_utf8_file(client):
     ws = _workspace_id(board_id)
     # "电" 的 GBK 编码字节 \xb5\xe7 恰好不是合法的 UTF-8 序列，可用来触发解码失败；
     # brief 原文用「十」，其 GBK 字节 \xca\xae 巧合能被解码成合法 UTF-8（U+02AE），测不出问题，故换字。
-    r = _preview(client, board_id, ws, "Reference,Part\nR1,电k\n".encode("gbk"))
+    r = _preview(client, board_id, ws, "位号,数值\nR1,电k\n".encode("gbk"))
     assert r.status_code == 200
     assert "UTF-8" in r.text
 
@@ -293,7 +293,7 @@ def test_download_change_csv_template(client):
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/csv")
     assert "attachment" in r.headers["content-disposition"]
-    assert r.text == "Reference,Part,OP\n"
+    assert r.text == "位号,数值,型号,操作\n"
 
 
 def test_full_template_has_no_op_column(client):
@@ -301,14 +301,14 @@ def test_full_template_has_no_op_column(client):
     ws = _workspace_id(board_id)
     r = client.get(f"/board/{board_id}/node/{ws}/import/template?mode=full")
     assert r.status_code == 200
-    assert r.text == "Reference,Part\n"
+    assert r.text == "位号,数值,型号\n"
 
 
 def test_diff_template_unchanged_by_default(client):
     board_id = _setup_board(client)
     ws = _workspace_id(board_id)
     r = client.get(f"/board/{board_id}/node/{ws}/import/template")
-    assert r.text == "Reference,Part,OP\n"
+    assert r.text == "位号,数值,型号,操作\n"
 
 
 def test_draft_page_shows_template_download_link(client):
@@ -412,6 +412,6 @@ def test_full_preview_empty_part_is_a_problem(client):
     # 也不把 R1 误算成任何变更行（问题位号两端剔除，不参与求差；C1 原值不变故无变更）
     r = _preview_full(client, board_id, ws, b"Reference,Part\nR1,\nC1,100nF\n")
     assert r.status_code == 200
-    assert "Part 为空" in r.text and "hx-vals" not in r.text
+    assert "数值和型号都为空" in r.text and "hx-vals" not in r.text
     assert "发现 1 个问题" in r.text  # 去重前是 2 个
     assert "不贴" not in r.text and "修改 →" not in r.text  # 无 R1 变更行

@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% block title %}板型库 — Reflow{% endblock %}
+{% block crumbs %}<a href="/">首页</a> / 板型库{% endblock %}
+{% block content %}
+<div class="page-head"><h1>板型库</h1></div>
+<p class="muted">板型是同一设计族。版本名必须是 V 加正整数。有单板引用的板型或版本不能删除。</p>
+
+<form class="panel form-stack" method="post" action="/admin/library/types">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>新板型名称
+    <input class="input" name="name" required autocomplete="off"></label>
+  <button class="btn btn-primary">创建板型</button>
+</form>
+
+<form class="panel form-stack" method="post" action="/admin/library/prefixes">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>非实物位号前缀（逗号分隔，默认空）
+    <input class="input" name="prefixes" value="{{ prefixes }}" autocomplete="off"></label>
+  <button class="btn btn-outline">保存前缀</button>
+</form>
+
+{% if not types %}
+<div class="empty"><p>还没有板型。先创建一个，再给它加版本并上传原理图。</p></div>
+{% endif %}
+
+{% for item in types %}
+<div class="panel">
+  <div class="panel-title with-action">{{ item.row.name }}
+    <span class="muted">{{ item.board_count }} 块单板</span>
+    {% if item.board_count == 0 %}
+    <form method="post" action="/admin/library/types/{{ item.row.id }}/delete" class="ml-auto"
+          onsubmit="return confirm('确认删除板型「{{ item.row.name }}」？此操作不可恢复。')">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="btn-link danger">删除板型</button>
+    </form>
+    {% endif %}
+  </div>
+  <form class="form-stack" method="post" action="/admin/library/types/{{ item.row.id }}/versions"
+        enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>版本名 <input class="input" name="version_name" placeholder="V1" required></label>
+    <label>PCB 版本标签 <input class="input" name="pcb_label" placeholder="电性件"></label>
+    <label>原理图 .dsn <input name="dsn_file" type="file" accept=".dsn,.DSN" required></label>
+    <label>PCB .brd <input name="brd_file" type="file" accept=".brd,.BRD"></label>
+    <button class="btn btn-outline">添加版本</button>
+  </form>
+  {% for v in item.versions %}
+  <div class="change-row">
+    <span>
+      <b>{{ v.row.version_name }}</b>
+      {% if v.row.pcb_label %}<span class="badge {{ v.row.pcb_label | pcb_badge_class }}">{{ v.row.pcb_label }}</span>{% endif %}
+      · 原理图 {{ '已上传' if v.row.dsn_path else '未上传' }}
+      · PCB {{ '已上传' if v.row.brd_path else '未上传' }}
+      · 非实物 {{ v.non_physical|length }}{% if v.non_physical %}（{{ v.non_physical|join('、') }}）{% endif %}
+      · {{ v.row.board_count }} 块单板
+    </span>
+    <span class="row-icons">
+      {% if v.row.dsn_path %}
+      <a class="btn-link" href="/admin/library/versions/{{ v.row.id }}/dsn">原理图 / 非实物位号</a>
+      {% endif %}
+      {% if v.row.board_count == 0 %}
+      <form method="post" action="/admin/library/versions/{{ v.row.id }}/delete"
+            onsubmit="return confirm('确认删除版本「{{ v.row.version_name }}」？此操作不可恢复。')">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="btn-link danger">删除版本</button>
+      </form>
+      {% endif %}
+    </span>
+  </div>
+  <form class="form-stack" method="post" action="/admin/library/versions/{{ v.row.id }}/brd"
+        enctype="multipart/form-data">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>更换 PCB / 标签
+      <input name="brd_file" type="file" accept=".brd,.BRD" required></label>
+    <input class="input" name="pcb_label" value="{{ v.row.pcb_label }}" placeholder="PCB 版本标签">
+    <button class="btn btn-outline">保存 PCB</button>
+  </form>
+  {% endfor %}
+</div>
+{% endfor %}
+{% endblock %}

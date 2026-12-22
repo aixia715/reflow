@@ -63,7 +63,7 @@ def test_download_links_carry_scope(page: Page, live_server):
 
 
 def test_download_changes_downloads_change_csv(page: Page, live_server):
-    """点「本节点修改项」真的下到 Reference,Part,OP 三列的 CSV。"""
+    """点「本节点修改项」真的下到 位号,数值,型号,操作 三列的 CSV。"""
     bid = _api_create_board(live_server, "DL3")
     _open_workspace(page, live_server, bid)
     _open_menu(page)
@@ -73,8 +73,8 @@ def test_download_changes_downloads_change_csv(page: Page, live_server):
         page.locator(".menu-sub a", has_text="本节点修改项").click()
     text = open(dl.value.path(), encoding="utf-8-sig").read()
     lines = text.splitlines()
-    assert lines[0] == "Reference,Part,OP"
-    assert "R1,22k,modify" in lines
+    assert lines[0] == "位号,数值,型号,操作"
+    assert "R1,22k,,修改" in lines
     assert dl.value.suggested_filename.endswith(".csv")
 
 

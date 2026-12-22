@@ -18,7 +18,7 @@ from playwright.sync_api import Page, expect
 from tests.helpers import auth_httpx
 
 
-def _api_create_board(base, uid, csv="Reference,Part\nR1,10k\nC1,100nF\n"):
+def _api_create_board(base, uid, csv="位号,数值\nR1,10k\nC1,100nF\n"):
     with auth_httpx(base, follow_redirects=False) as c:
         r = c.post("/board/new",
                    data={"board_name": "AttachBoard", "pcb_version": "v1",
@@ -227,7 +227,7 @@ def _apply_fix(page: Page, ref: str, part: str):
     """在已提交节点上「应用修正」，触发下游冲突弹窗。"""
     _open_details(page, "修订")
     page.locator(".edit-form input[name=reference]").fill(ref)
-    page.locator(".edit-form input[name=part]").fill(part)
+    page.locator(".edit-form input[name=value]").fill(part)
     page.locator(".edit-form button.btn-primary").click()
 
 

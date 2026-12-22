@@ -85,5 +85,5 @@ def test_delete_bom_version_cascades_hard_changes(conn):
     bid = _mk_board(conn)
     models.create_hard_change(conn, bid, "A", "", "2026-01-01T00:00",
                               [("y.png", "y")])
-    fns = models.delete_bom_version(conn, "B", "v1", "bomA")
+    fns = models.delete_board(conn, bid)
     assert "y.png" in fns
