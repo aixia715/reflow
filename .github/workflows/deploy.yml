@@ -88,12 +88,29 @@ jobs:
             docker stop "${CONTAINER_NAME}" 2>/dev/null || true
             docker rm   "${CONTAINER_NAME}" 2>/dev/null || true
 
+            # yuyun_LA 上若已放好 capture-dsn sidecar 与 docker 客户端，
+            # 把 CLI 后端、docker.sock 和包装脚本挂进测试容器；其他主机保持原样。
+            EXTRA_ARGS=()
+            if [ -e /home/tong/reflow/bin/docker ] \
+              && [ -e /home/tong/reflow/bin/capture-dsn ] \
+              && [ -e /var/run/docker.sock ] \
+              && docker container inspect capture-dsn >/dev/null 2>&1; then
+              docker start capture-dsn || true
+              EXTRA_ARGS+=(
+                -e REFLOW_DSN_BACKEND=cli
+                -v /home/tong/reflow/bin/docker:/usr/local/bin/docker:ro
+                -v /home/tong/reflow/bin/capture-dsn:/usr/local/bin/capture-dsn:ro
+                -v /var/run/docker.sock:/var/run/docker.sock
+              )
+            fi
+
             # 只绑本机。公网网卡不监听，人通过 SSH 隧道访问。
             docker run -d \
               --name "${CONTAINER_NAME}" \
               --restart unless-stopped \
               -p "127.0.0.1:${HOST_PORT}:8000" \
               -v "${DATA_VOLUME}:/data" \
+              "${EXTRA_ARGS[@]}" \
               "${FULL_IMAGE}"
 
             if [ -n "${OLD_IMAGE}" ] && [ "${OLD_IMAGE}" != "${FULL_IMAGE}" ] && [ "${OLD_IMAGE}" != "reflow:test" ]; then

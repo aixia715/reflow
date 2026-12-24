@@ -15,7 +15,6 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from typing import NamedTuple
 
 from app.bom import MODE_MODEL, MODE_VALUE, Part, part_from
@@ -214,6 +213,31 @@ def overlay_plan(
     return changes
 
 
+def _remove_best_effort(path: str | None) -> None:
+    if not path:
+        return
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _unique_sibling(dest_path: str, suffix: str) -> str:
+    """在目标文件同目录生成尚不存在的临时路径。
+
+    capture-dsn 的 --output 拒绝覆盖已有文件；sidecar 与 Reflow 只共享 /data，
+    临时文件必须落在目标目录，不能用系统 /tmp。
+    """
+    directory = os.path.dirname(os.path.abspath(dest_path)) or "."
+    os.makedirs(directory, exist_ok=True)
+    name = os.path.basename(dest_path)
+    for _ in range(100):
+        candidate = os.path.join(directory, f".{name}.{os.urandom(8).hex()}{suffix}")
+        if not os.path.exists(candidate):
+            return candidate
+    raise DsnError("无法分配临时文件")
+
+
 def apply_overlay(source_path: str, dest_path: str, changes: list[dict]) -> None:
     """把叠加计划写到 dest_path。失败抛 DsnError，不留下半截目标文件。"""
     with open(source_path, "rb") as fh:
@@ -249,23 +273,22 @@ def apply_overlay(source_path: str, dest_path: str, changes: list[dict]) -> None
             "properties": {"Model": change.get("model") or ""},
         }
         payload["changes"].append(item)
-    fd, changes_path = tempfile.mkstemp(suffix=".json")
-    os.close(fd)
+    dest_abs = os.path.abspath(dest_path)
+    changes_path = _unique_sibling(dest_abs, ".changes.json")
+    tmp_out = _unique_sibling(dest_abs, ".tmp.dsn")
     try:
         with open(changes_path, "w", encoding="utf-8") as fh:
             json.dump(payload, fh, ensure_ascii=False)
-        os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
         _run_cli([
             "bom-set",
             "--dsn", os.path.abspath(source_path),
             "--changes", changes_path,
-            "--output", os.path.abspath(dest_path),
+            "--output", tmp_out,
         ])
+        os.replace(tmp_out, dest_abs)
     finally:
-        try:
-            os.remove(changes_path)
-        except OSError:
-            pass
+        _remove_best_effort(changes_path)
+        _remove_best_effort(tmp_out)
 
 
 def generate_schematic(
