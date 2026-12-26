@@ -3,7 +3,7 @@
   <button type="button" class="btn-link danger ml-auto" data-testid="clear-all-changes"
           hx-post="/board/{{ board_id }}/node/{{ node.id }}/undo-all"
           hx-vals='js:{revision: document.getElementById("node-revision").value}'
-          hx-confirm="确认清除工作区草稿的全部 {{ changes|length }} 条修改？这些位号将恢复为继承上游的值，不可恢复。"
+          hx-confirm="确认清除变更草稿的全部 {{ changes|length }} 条修改？这些位号将恢复为继承上游的值，不可恢复。"
           hx-target="#bom" hx-swap="innerHTML">清除全部修改</button>
   {% endif %}
 </div>
@@ -24,7 +24,7 @@
   {% if can_edit and not node.is_committed %}
   <span class="row-icons">
     <button type="button" class="icon-btn" title="修改" aria-label="修改"
-            @click='fill({{ c.reference | tojson }}, {{ ("remove" if c.op == "remove" else "modify") | tojson }}, {{ c.part | tojson }})'>
+            @click='fill({{ c.reference | tojson }}, {{ ("remove" if c.op == "remove" else "modify") | tojson }}, {{ (c.value or "") | tojson }}, {{ (c.model or "") | tojson }})'>
       <svg class="ico"><use href="#icon-pencil"></use></svg>
     </button>
     <button class="icon-btn danger" title="撤销" aria-label="撤销"

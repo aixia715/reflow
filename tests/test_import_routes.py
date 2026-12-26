@@ -109,7 +109,7 @@ def test_preview_rejected_on_committed_node(client):
                  if n["is_committed"] and n["parent_id"] is not None][-1]["id"]
     r = _preview(client, board_id, committed, b"Reference,Part\nR1,22k\n")
     assert r.status_code == 400
-    assert "只有工作区草稿" in r.text
+    assert "只有变更草稿" in r.text
 
 
 # ── 应用 ────────────────────────────────────────────────────────
@@ -192,7 +192,7 @@ def test_apply_rejected_on_committed_node(client):
     r = client.post(f"/board/{board_id}/node/{committed}/import",
                     data={"changes": payload})
     assert r.status_code == 400
-    assert "只有工作区草稿" in r.text
+    assert "只有变更草稿" in r.text
 
 
 @pytest.mark.parametrize("bad_changes", [

@@ -299,7 +299,7 @@ def test_state_graph_shows_summary(client):
     client.post(f"/board/{board_id}/workspace/edit",
                 data={"reference": "R1", "op": "modify", "part": "47k"})
     r = client.get(f"/board/{board_id}")
-    assert "工作区草稿" in r.text
+    assert "变更草稿" in r.text
     # issue #79：草稿卡片第二行只展示时间+哈希（草稿无哈希），修改项摘要不再常驻卡片；
     # 仅用「N 条未提交」badge 表明尚有未提交修改。
     assert "条未提交" in r.text
@@ -312,13 +312,9 @@ def test_committed_node_shows_history_warning(client):
     ws = _workspace_id(client, board_id)
     client.post(f"/board/{board_id}/commit", data={"message": "S1"})
     r = client.get(f"/board/{board_id}/node/{ws}")
-    # 「修正历史记录」是 flash 警告里对「编辑已提交节点」这一行为的定性说法，
-    # 与右侧修改区入口的标签（「修订」）是两回事，两者措辞不必统一。
-    assert "修正历史记录" in r.text
-    assert "链接不变但内容会变" in r.text      # 链接分享维度提示
-    assert "引用此链接的笔记将不再准确" in r.text
-    assert "建议在工作区修改后提交" in r.text   # 引导新变更走工作区
-    assert "修正会改变本链接内容" in r.text       # 表单上方 inline 提示
+    assert "这是已提交的历史节点" not in r.text
+    assert "修正历史记录" not in r.text
+    assert "此处适合更正记错的记录，新的变更项请到“变更草稿”提交。" in r.text
     assert "撤销" not in r.text            # 已提交节点无撤销入口
 
 

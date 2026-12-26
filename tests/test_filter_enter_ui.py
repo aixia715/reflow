@@ -22,7 +22,7 @@ def _api_create_board(base, name="FilterBoard", pcb="v1", bom="bomA", uid="FB1",
 def _goto_workspace_node(page: Page, base: str, bid: str):
     """从状态图点击「工作区草稿」卡片进入节点详情页。"""
     page.goto(f"{base}/board/{bid}")
-    page.locator("a.tl-card", has_text="工作区草稿").click()
+    page.locator("a.tl-card", has_text="变更草稿").click()
     page.wait_for_load_state("networkidle")
 
 

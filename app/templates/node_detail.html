@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{% if node.is_committed %}{{ node.message or '节点 #' ~ node.id }}{% else %}工作区{% endif %} · 板 {{ board.board_uid }} — Reflow{% endblock %}
+{% block title %}{% if node.is_committed %}{{ node.message or '节点 #' ~ node.id }}{% else %}变更草稿{% endif %} · 板 {{ board.board_uid }} — Reflow{% endblock %}
 {% block crumbs %}
 <a href="/">首页</a> /
 <a href="/board/{{ board_id }}">{{ board.board_name }} / {{ board.pcb_version }} / {{ board.bom_version }} / 板 {{ board.board_uid }}</a>
@@ -47,7 +47,7 @@
           $event.preventDefault();
           if (confirmPendingAttachments()) $event.detail.issueRequest();
         }"
-        title="将此节点的修改一键复制到工作区草稿">📥 添加到草稿</button>
+        title="将此节点的修改一键复制到变更草稿">📥 添加到草稿</button>
 <button type="button" class="btn-link danger" data-testid="delete-node"
         hx-post="/board/{{ board_id }}/node/{{ node.id }}/delete"
         hx-vals='js:{revision: document.getElementById("node-revision").value}'
@@ -60,7 +60,7 @@
 <input type="hidden" id="workspace-revision" value="{{ workspace_revision }}">
 <script src="/static/csv_import_panel.js"></script>
 <div class="page-head">
-  <h1>{% if not node.is_committed %}工作区草稿{% elif node.parent_id is none %}初始状态{% else %}📦 {{ node.message or '(无说明)' }}{% endif %}</h1>
+  <h1>{% if not node.is_committed %}变更草稿{% elif node.parent_id is none %}初始状态{% else %}📦 {{ node.message or '(无说明)' }}{% endif %}</h1>
   {% if node.is_committed %}
   <span class="badge">已提交 · <time class="local-dt" datetime="{{ node.committed_at }}">{{ node.committed_at }}</time></span>
   {% else %}
@@ -78,10 +78,6 @@
 {% if not can_edit %}
 <div class="flash flash-info">你对这块单板是只读，不能修改。</div>
 {% endif %}
-{% if can_edit and node.is_committed %}
-<div class="flash flash-warn">⚠ 这是已提交的历史节点，链接 <code>/board/{{ board_id }}/node/{{ node.id }}</code> 已固定。在此编辑＝<b>修正历史记录</b>：链接不变但内容会变，引用此链接的笔记将不再准确；同时自动向下游传播，下游改过同位号需逐个确认。如需记录新变更，建议在工作区修改后提交。</div>
-{% endif %}
-
 <div class="two-col" x-data="bomPage()" @fill-form.window="setFrom($event.detail)">
   <div>
     <div id="bom">{% include "_bom_table.html" %}</div>
@@ -162,7 +158,7 @@
 <script>
 // 附件选了文件却没点「上传附件」就提交：这些表单一按就整页跳走，已选的文件被
 // 悄悄丢掉，先问一句。「确定」＝放弃上传照常提交，「取消」＝留在本页手动上传。
-// 附件面板在每个节点页上都有，所以三处提交入口共用这一份：工作区草稿的
+// 附件面板在每个节点页上都有，所以三处提交入口共用这一份：变更草稿的
 // 「提交为新节点」、已提交节点的「保存信息」、修正历史后的冲突确认框。
 // 放在 bomPage() 外面是因为冲突确认框落在 base.html 的 #modal 里，
 // 不在 .two-col 那个 x-data 的作用域内，够不着组件方法。

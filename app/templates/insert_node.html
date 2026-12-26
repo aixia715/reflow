@@ -46,7 +46,7 @@
     {# 不要在这里指向「编辑节点信息」——那个表单只改标题和长文本说明，
        全站没有任何界面能改已提交节点的 committed_at，照着指引去只会扑空。 #}
     上一节点与下一节点相隔不足一分钟，两者之间没有可选的插入时间（时间控件只能选到整分钟），
-    此处无法插入节点。可以改在其他相邻节点之间插入，或直接在工作区记录新的变更并提交。
+    此处无法插入节点。可以改在其他相邻节点之间插入，或直接在变更草稿记录新的变更并提交。
   </div>
   {% endif %}
 
@@ -370,7 +370,7 @@ function insertPage(data){
         this.pending[d.reference] = {op: d.op, part: d.part, value: d.value || '',
                                      model: d.model || '',
                                      fix: d.fix || '', warning: d.warning || ''};
-        // 文案与工作区编辑的 toast 对齐（board.edit_node 的 label 表）
+        // 文案与变更草稿编辑的 toast 对齐（board.edit_node 的 label 表）
         const label = {add: '已新增', modify: '已修改', remove: '已设为不贴'}[d.op];
         this.toast(`✓ ${label}：${d.reference}` + (d.part ? ` → ${d.part}` : ''));
       }

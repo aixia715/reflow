@@ -14,7 +14,7 @@
     <option value="">全部节点</option>
     {% for n in nodes %}
     <option value="{{ n.id }}" {% if node == n.id|string %}selected{% endif %}>
-      {% if not n.is_committed %}工作区草稿{% elif n.parent_id is none %}初始状态{% else %}#{{ n.id }} {{ n.message or '(无说明)' }}{% endif %}
+      {% if not n.is_committed %}变更草稿{% elif n.parent_id is none %}初始状态{% else %}#{{ n.id }} {{ n.message or '(无说明)' }}{% endif %}
     </option>
     {% endfor %}
   </select>
@@ -28,7 +28,7 @@
   <tr>
     <td class="muted"><time class="local-dt" datetime="{{ r.created_at }}">{{ r.created_at }}</time></td>
     <td><a href="/board/{{ board_id }}/node/{{ r.node_id }}">
-      {% if not r.node_committed %}工作区草稿{% else %}#{{ r.node_id }} {{ r.node_message or '(无说明)' }}{% endif %}</a></td>
+      {% if not r.node_committed %}变更草稿{% else %}#{{ r.node_id }} {{ r.node_message or '(无说明)' }}{% endif %}</a></td>
     <td>{% if r.op != 'delete_node' %}<code>{{ r.reference }}</code>{% else %}—{% endif %}</td>
     <td>
       {% if r.op == 'delete_node' %}<b>🗑 删除节点</b>

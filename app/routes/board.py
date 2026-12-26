@@ -73,6 +73,12 @@ def _enriched_conflicts(conn, conflicts) -> list[dict]:
     for conflict in conflicts:
         row = models.get_node(conn, conflict.downstream_node_id)
         item = conflict._asdict()
+        item["downstream_value"] = (
+            None if conflict.downstream_value is None
+            else format_part(conflict.downstream_value))
+        item["corrected_value"] = (
+            None if conflict.corrected_value is None
+            else format_part(conflict.corrected_value))
         item["downstream_revision"] = int(row["revision"]) if row is not None else -1
         out.append(item)
     return out
@@ -174,7 +180,9 @@ def _panel_context(conn, board_id: int, node) -> dict:
     """
     return {
         "board_id": board_id, "node": node,
-        "changes": [{**dict(c), "lint_warning": lint_warning_for(c["reference"], c["part"])}
+        "changes": [{**dict(c),
+                     "lint_warning": None if c["op"] == "remove"
+                     else lint_warning_for(c["reference"], c.get("value") or "")}
                     for c in models.get_changeset(conn, node["id"])],
         "lint_ready": True, "fixed_ref": None, "fixed_note": "",
     }
@@ -305,7 +313,7 @@ def _download_filename(board, node, scope: str = "full") -> str:
     if node["is_committed"]:
         label = node["message"] or f"节点{node['id']}"
     else:
-        label = "工作区草稿"
+        label = "变更草稿"
     parts = [board["board_name"], board["pcb_version"], board["bom_version"], label]
     if scope == "changes":
         parts.append("修改项")
@@ -437,7 +445,9 @@ def _conflict_modal(request, conn, board_id, node_id, reference, op, part_val, f
     ctx.update({
         "conflicts": conflicts, "node_id": node_id,
         "edit_reference": reference, "edit_op": op,
-        "edit_part": "" if part_val is None else part_val,
+        "edit_value": "" if part_val is None else part_of(part_val).value,
+        "edit_model": "" if part_val is None else part_of(part_val).model,
+        "edit_part": "" if part_val is None else format_part(part_val),
         "edit_revision": int(node["revision"]),
         "fix_note": fix_note,
     })
@@ -514,7 +524,8 @@ def edit_node(request: Request, board_id: int, node_id: int,
     # lint 提示会无处落地——用表单下方的一次性提示兜底。
     if not any(c["reference"] == reference for c in ctx["changes"]):
         ctx["orphan_fix"] = fix_note
-        ctx["orphan_warning"] = lint_warning_for(reference, part_val) or ""
+        ctx["orphan_warning"] = lint_warning_for(
+            reference, None if part_val is None else part_of(part_val).value) or ""
     # 改回上游原样时 changeset 行会被丢掉（drop_noop），面板上不会出现这一条——
     # 沿用「已修改」的文案会和眼前的界面对不上，得说清楚发生了什么。
     if (not node["is_committed"]
@@ -603,7 +614,7 @@ def _check_deletable(conn, board_id, node_id):
         return node, PlainTextResponse("根节点（初始状态）不可删除", status_code=400)
     if not node["is_committed"]:
         return node, PlainTextResponse(
-            "工作区草稿不可删除，用「撤销」清空修改即可", status_code=400)
+            "变更草稿不可删除，用「撤销」清空修改即可", status_code=400)
     return node, None
 
 
@@ -677,7 +688,8 @@ def delete_node_confirm(request: Request, board_id: int, node_id: int,
 @router.post("/board/{board_id}/node/{node_id}/resolve")
 def resolve(request: Request, board_id: int, node_id: int,
             edit_reference: str = Form(""), op: str = Form(""),
-            part: str = Form(""), revision: str = Form(None),
+            part: str = Form(""), value: str = Form(None), model: str = Form(None),
+            revision: str = Form(None),
             downstream_node_id: list[int] = Form(default=[]),
             downstream_revision: list[str] = Form(default=[]),
             reference: list[str] = Form(default=[]),
@@ -690,8 +702,12 @@ def resolve(request: Request, board_id: int, node_id: int,
     edit_reference = edit_reference.strip()
     if op not in ("add", "modify", "remove") or not edit_reference:
         return PlainTextResponse("缺少待确认的修改", status_code=400)
-    part_val, _fix = _lint_with_note(edit_reference, op, part)
-    err = _validate(conn, node_id, edit_reference, op, part_val)
+    raw_value = value if value is not None else part
+    linted, _fix = _lint_with_note(edit_reference, op, raw_value)
+    part_val = _part_from_form(op, linted, model, part)
+    err = _validate(conn, node_id, edit_reference, op,
+                    None if part_val is None else part_val.value,
+                    None if part_val is None else part_val.model)
     if err:
         return PlainTextResponse(err, status_code=400)
     fallback = f"/board/{board_id}/node/{node_id}"
@@ -803,7 +819,7 @@ async def import_preview(request: Request, board_id: int, node_id: int,
     conn = get_conn()
     draft = _import_draft(conn, board_id, node_id)
     if draft is None:
-        return PlainTextResponse("只有工作区草稿支持导入修改", status_code=400)
+        return PlainTextResponse("只有变更草稿支持导入修改", status_code=400)
 
     ctx = {"board_id": board_id, "node_id": node_id, "message": "",
            "revision": int(draft["revision"]),
@@ -863,7 +879,7 @@ def import_apply(request: Request, board_id: int, node_id: int,
     """应用预览过的修改清单。落库前重新校验（草稿可能已变），全有或全无。"""
     conn = get_conn()
     if _import_draft(conn, board_id, node_id) is None:
-        return PlainTextResponse("只有工作区草稿支持导入修改", status_code=400)
+        return PlainTextResponse("只有变更草稿支持导入修改", status_code=400)
 
     def _err(msg):
         return templates.TemplateResponse(
@@ -876,10 +892,14 @@ def import_apply(request: Request, board_id: int, node_id: int,
     if not payload:
         return _err("没有可导入的修改")
 
-    entries = [ChangeEntry(c["reference"].strip(), c.get("op"),
-                           c.get("value") or c.get("part") or "",
-                           c.get("model") or "")
-               for c in payload]
+    entries = []
+    for c in payload:
+        parsed = None if c.get("op") == "remove" else part_of(c)
+        entries.append(ChangeEntry(
+            c["reference"].strip(), c.get("op"),
+            "" if parsed is None else parsed.value,
+            "" if parsed is None else parsed.model,
+        ))
     # 服务端归一：changes_json 是预览阶段回传的值，正常流程已经 lint 过，
     # 但这里是直接可调的接口，不能只信客户端传回来的字符串，落库前再 lint 一遍。
     entries, _lint_notes = lint_entries(entries)
@@ -927,7 +947,7 @@ def insert_page(request: Request, board_id: int, parent_id: int):
     child = _insert_child(conn, parent_id)
     if not parent["is_committed"] or child is None or not child["is_committed"]:
         return RedirectResponse(
-            f"/board/{board_id}?flash=该位置不可插入（链末请直接用工作区编辑）",
+            f"/board/{board_id}?flash=该位置不可插入（链末请直接用变更草稿编辑）",
             status_code=303)
     board = models.get_board(conn, board_id)
     initial, chain = models.get_chain(conn, parent_id)
@@ -963,7 +983,7 @@ def _insert_boms(conn, parent_id, pending) -> tuple[dict, dict]:
         if ch.get("op") == "remove":
             current.pop(ref, None)
         else:
-            current[ref] = part_from(ch.get("value") or ch.get("part"), ch.get("model"))
+            current[ref] = part_of(ch)
     return parent_bom, current
 
 
@@ -999,7 +1019,7 @@ async def insert_import_preview(request: Request, board_id: int, parent_id: int,
 
     child = _insert_child(conn, parent_id)
     if not parent["is_committed"] or child is None or not child["is_committed"]:
-        return _render("该位置不可插入（链末请直接用工作区编辑）")
+        return _render("该位置不可插入（链末请直接用变更草稿编辑）")
     if _coerce_revision(revision, parent) != int(parent["revision"]):
         message = f"已被 {models._actor_label(conn, parent['revised_by'])} 修改，请刷新"
         resp = _render(message)
@@ -1095,7 +1115,7 @@ def insert_check(board_id: int, parent_id: int, reference: str = Form(""),
 
     child = _insert_child(conn, parent_id)
     if not parent["is_committed"] or child is None or not child["is_committed"]:
-        return _bad("该位置不可插入（链末请直接用工作区编辑）")
+        return _bad("该位置不可插入（链末请直接用变更草稿编辑）")
     if _coerce_revision(revision, parent) != int(parent["revision"]):
         return _bad(
             f"已被 {models._actor_label(conn, parent['revised_by'])} 修改，请刷新")
@@ -1156,7 +1176,7 @@ def insert_save(request: Request, board_id: int, parent_id: int,
             })
 
     if not parent["is_committed"] or child is None or not child["is_committed"]:
-        return _err("该位置不可插入（链末请直接用工作区编辑）")
+        return _err("该位置不可插入（链末请直接用变更草稿编辑）")
     chs, perr = validate_changes_payload(changes)
     if perr:
         return _err(perr)
@@ -1168,11 +1188,12 @@ def insert_save(request: Request, board_id: int, parent_id: int,
     # 服务端归一：客户端提交的批量改动同样不可信，落库前统一 lint 一遍，
     # 后面的模拟校验和实际写入都用这份修正后的值，两处保持一致。
     for ch in chs:
-        linted = _lint_or_none(
-            (ch.get("reference") or "").strip(), ch.get("op"),
-            ch.get("value") or ch.get("part"))
-        ch["value"] = linted
-        ch["part"] = part_from(linted, ch.get("model")) if ch.get("op") != "remove" else None
+        ref = (ch.get("reference") or "").strip()
+        parsed = None if ch.get("op") == "remove" else part_of(ch)
+        linted = None if parsed is None else _lint_or_none(ref, ch.get("op"), parsed.value)
+        ch["value"] = None if parsed is None else linted
+        ch["model"] = None if parsed is None else parsed.model
+        ch["part"] = None if parsed is None else part_from(linted, parsed.model)
     # 落库前先在内存里逐条校验（含同一节点内重复/依赖前序改动）
     initial, chain = models.get_chain(conn, parent_id)
     sim = fold_bom(initial, chain)
@@ -1274,7 +1295,7 @@ def copy_to_draft(request: Request, board_id: int, node_id: int,
         changes = models.get_changeset(conn, node_id)
         copied["n"] = len(changes)
         for ch in changes:
-            part_val = None if ch["op"] == "remove" else ch["part"]
+            part_val = None if ch["op"] == "remove" else part_of(ch)
             propagation.apply_node_edit(
                 conn, ws["id"], ch["reference"], ch["op"], part_val,
                 actor_user_id=_actor_id(request), commit=False)
@@ -1334,7 +1355,7 @@ def _node_ts(node) -> str:
 def _node_option_label(n) -> str:
     """对比页节点下拉的选项文案。"""
     if not n["is_committed"]:
-        return "工作区草稿"
+        return "变更草稿"
     if n["parent_id"] is None:
         return "初始状态"
     return f"#{n['id']} {n['message'] or '(无说明)'}"
