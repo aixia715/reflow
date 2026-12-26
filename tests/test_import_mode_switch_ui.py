@@ -23,7 +23,7 @@ def _api_create_board(base, name="ModeBoard", pcb="v1", bom="bomA", uid="MD1",
 def _open_import_panel(page: Page, base: str, bid: str):
     """进入工作区草稿节点页并展开「从 CSV 导入修改…」面板。"""
     page.goto(f"{base}/board/{bid}")
-    page.locator("a.tl-card", has_text="工作区草稿").click()
+    page.locator("a.tl-card", has_text="变更草稿").click()
     page.wait_for_load_state("networkidle")
     page.locator("summary", has_text="从 CSV 导入修改").click()
 

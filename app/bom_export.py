@@ -26,9 +26,12 @@ def changes_to_csv(changes: list[dict]) -> str:
         if c["op"] == "remove":
             writer.writerow([c["reference"], "", "", op_label["remove"]])
         else:
+            if "value" in c or "model" in c:
+                value, model = c.get("value") or "", c.get("model") or ""
+            else:
+                value, model = c.get("part") or "", ""
             writer.writerow([
-                c["reference"], c.get("value") or c.get("part") or "",
-                c.get("model") or "",
+                c["reference"], value, model,
                 op_label.get(c["op"], c["op"]),
             ])
     return buf.getvalue()

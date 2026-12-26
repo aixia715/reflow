@@ -51,7 +51,7 @@ def test_insert_rejected_at_last_committed(client):
     assert r.status_code == 303
     from urllib.parse import unquote
     loc = unquote(r.headers["location"])
-    assert "工作区" in loc or "不可插入" in loc
+    assert "变更草稿" in loc or "不可插入" in loc
 
 
 def test_insert_creates_node_and_relinks(client):

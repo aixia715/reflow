@@ -59,7 +59,7 @@
   <a class="tl-card" href="/board/{{ board_id }}/node/{{ n.id }}"
      :class="{ 'selected': sel.includes({{ n.id }}) }"
      @click="if (cmp) { $event.preventDefault(); toggle({{ n.id }}); }">
-    <b>{% if not n.is_committed %}工作区草稿{% elif n.parent_id is none %}初始状态{% else %}📦 {{ n.message or '(无说明)' }}{% endif %}</b>
+    <b>{% if not n.is_committed %}变更草稿{% elif n.parent_id is none %}初始状态{% else %}📦 {{ n.message or '(无说明)' }}{% endif %}</b>
     {% if n.id in attach_node_ids %}<svg class="ico attach-mark" title="含附件" aria-label="含附件"><use href="#icon-paperclip"></use></svg>{% endif %}
     {% if n.parent_id is none %}
     <span class="badge badge-purple">初始 BOM · {{ initial_count }} 位号</span>
@@ -81,7 +81,7 @@
               onclick="location.href='/board/{{ board_id }}/node/{{ n.id }}/insert'">＋在此后插入</button>
       {% endif %}
       {% if n.parent_id is not none %}
-      <button type="button" title="将此节点的修改一键复制到工作区草稿"
+      <button type="button" title="将此节点的修改一键复制到变更草稿"
               hx-post="/board/{{ board_id }}/node/{{ n.id }}/copy-to-draft"
               hx-vals='{{ {"revision": workspace_revision} | tojson }}'>📥 添加到草稿</button>
       <button type="button" class="del"

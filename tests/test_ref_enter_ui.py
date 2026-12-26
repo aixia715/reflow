@@ -28,7 +28,7 @@ def _board(base):
 def _goto_workspace(page: Page, base: str):
     bid = _board(base)
     page.goto(f"{base}/board/{bid}")
-    page.locator("a.tl-card", has_text="工作区草稿").click()
+    page.locator("a.tl-card", has_text="变更草稿").click()
     page.wait_for_load_state("networkidle")
     return bid
 
