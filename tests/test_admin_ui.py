@@ -90,14 +90,16 @@ def test_grant_and_revoke_admin_from_the_list(page, live_server, browser):
     expect(grant).to_have_attribute("hx-confirm", re.compile("进入用户管理"))
     page.once("dialog", lambda dialog: dialog.accept())
     grant.locator("button").click()
-    expect(row).to_contain_text("管理员")
+    # 「设为管理员」按钮本身就含「管理员」，不能拿行内这段字当 HTMX 完成信号。
+    # 等互换后才出现的「取消管理员」，确认库和表格都已更新。
+    expect(row.locator("button", has_text="取消管理员")).to_be_visible()
     other.goto(live_server + "/admin/users")
     expect(other.locator("h1")).to_have_text("用户管理")
 
     revoke = row.locator("button", has_text="取消管理员")
     page.once("dialog", lambda dialog: dialog.accept())
     revoke.click()
-    expect(row).to_contain_text("普通用户")
+    expect(row.locator("button", has_text="设为管理员")).to_be_visible()
     denied = other.goto(live_server + "/admin/users")
     assert denied.status == 403
     other.goto(live_server + "/")
